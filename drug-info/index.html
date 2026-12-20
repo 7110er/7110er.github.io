@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: https://*.googleusercontent.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>藥物資訊查詢｜桃園醫院藥劑科</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css?v=1.0.0">
+</head>
+<body>
+<a class="skip" href="#main">跳到主要內容</a>
+
+<!-- 登入 -->
+<section id="login" class="login" hidden>
+  <div class="login-card">
+    <h1>藥物資訊查詢</h1>
+    <p class="muted">桃園醫院藥劑科｜院內同仁專用</p>
+    <div id="gsiBtn" class="gsi"></div>
+    <label class="check"><input type="checkbox" id="sharedDevice"> 這是共用電腦（護理站、診間）</label>
+    <p class="hint">共用電腦：閒置一段時間自動登出，不保留最近查詢。</p>
+    <p id="loginMsg" class="msg" role="status" aria-live="polite"></p>
+  </div>
+</section>
+
+<!-- 主畫面 -->
+<div id="app" hidden>
+  <header class="top">
+    <a href="#/" class="brand" aria-label="回首頁">藥物資訊查詢</a>
+    <form id="searchForm" class="search" role="search" autocomplete="off">
+      <label for="q" class="sr">搜尋藥品</label>
+      <input id="q" type="search" placeholder="藥名、商品名、院內代碼；可加「腎」「儲存」「懷孕」" enterkeyhint="search" spellcheck="false">
+    </form>
+    <nav class="topnav" aria-label="功能">
+      <button type="button" id="btnNight" class="icon" title="夜間模式" aria-pressed="false">夜</button>
+      <button type="button" id="btnMenu" class="icon" aria-haspopup="true" aria-expanded="false" title="選單">≡</button>
+    </nav>
+    <div id="menu" class="menu" hidden>
+      <a href="#/changes">異動公告</a>
+      <a href="#/browse">依照護問題、科別或場域</a>
+      <a href="#/admin" id="menuAdmin" hidden>管理待辦</a>
+      <button type="button" id="btnProfile">我的資料</button>
+      <button type="button" id="btnLogout">登出</button>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <main id="main" tabindex="-1"></main>
+  <footer class="foot">
+    <p id="footText"></p>
+    <p class="muted small" id="verText"></p>
+  </footer>
+</div>
+
+<!-- 對話框 -->
+<div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card">
+    <h2 id="modalTitle"></h2>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js?v=1.0.0"></script>
+</body>
+</html>
