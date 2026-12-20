@@ -8,7 +8,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>藥物資訊查詢｜桃園醫院藥劑科</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=1.0.0">
+<link rel="stylesheet" href="style.css?v=1.1.0">
 </head>
 <body>
 <a class="skip" href="#main">跳到主要內容</a>
@@ -38,15 +38,19 @@
       <button type="button" id="btnMenu" class="icon" aria-haspopup="true" aria-expanded="false" title="選單">≡</button>
     </nav>
     <div id="menu" class="menu" hidden>
+      <a href="#/fav">我的常用藥</a>
+      <a href="#/browse">依常見問題、科別或場域</a>
       <a href="#/changes">異動公告</a>
-      <a href="#/browse">依照護問題、科別或場域</a>
-      <a href="#/admin" id="menuAdmin" hidden>管理待辦</a>
+      <a href="#/myreports">我的回報</a>
+      <a href="#/checks" id="menuChecks" hidden>資料完整度（藥師）</a>
+      <a href="#/admin" id="menuAdmin" hidden>管理</a>
       <button type="button" id="btnProfile">我的資料</button>
       <button type="button" id="btnLogout">登出</button>
     </div>
   </header>
   <div id="banner" class="banner" hidden></div>
   <main id="main" tabindex="-1"></main>
+  <nav id="bottomBar" class="bottombar" aria-label="常用"></nav>
   <footer class="foot">
     <p id="footText"></p>
     <p class="muted small" id="verText"></p>
@@ -60,8 +64,9 @@
     <div id="modalBody"></div>
   </div>
 </div>
+<div id="printArea"></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.0.0"></script>
+<script src="app.js?v=1.1.0"></script>
 </body>
 </html>
