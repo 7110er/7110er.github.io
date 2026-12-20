@@ -803,7 +803,7 @@ function getMeta_() {
 }
 function setMeta_(m) { PropertiesService.getScriptProperties().setProperty('META', JSON.stringify(m)); }
 
-/* 每 5 小時重新填快取，避免使用者遇到冷啟動 */
+/* 每 4 小時重新填快取，避免使用者遇到冷啟動 */
 function warmCache() {
   try { var snap = readSnapshot_(); primeCache_(snap); } catch (e) { console.error(e); }
 }
@@ -813,12 +813,12 @@ function warmCache() {
  * ================================================================= */
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('藥物資訊查詢')
-    .addItem('立即同步', 'menuSync_')
+    .addItem('立即同步', 'menuSync')
     .addItem('初始化／修復（建立分頁與排程）', 'setup')
     .addToUi();
 }
 
-function menuSync_() {
+function menuSync() {
   var r = syncNow();
   SpreadsheetApp.getUi().alert(r.ok ? ('同步完成：版本 ' + r.version + '，品項 ' + r.items + '，新增 ' + r.added + '、修正 ' + r.modified + '、移除 ' + r.removed + '，資料檢查提醒 ' + r.warn + ' 項。') : ('同步失敗，網頁沿用上一版：' + (r.message || r.error)));
 }
