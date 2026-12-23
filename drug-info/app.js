@@ -1,4 +1,4 @@
-/* 院內藥物資訊查詢系統｜前端 1.1.0
+/* 院內藥物資訊查詢系統｜前端 1.1.1
  * 原則：前端不做授權判定，所有藥品內容經後端驗證登入與名單後才回傳；
  * 藥品內容只放在記憶體，不寫入瀏覽器儲存空間；文字照試算表原文顯示，不改寫、不翻譯、不計算。
  * 複製與列印前一律向伺服器重新取得內容，撤下或離線時不輸出。
@@ -54,7 +54,7 @@
     T06: { name: '手術前後與停藥', q: '手術前要停嗎？何時恢復？', field: 'nurse', seg: '圍術期', test: function (it) { return it.tags.indexOf('圍術期') >= 0 || it.tags.indexOf('停藥') >= 0; } },
     T07: { name: '注射給藥與相容性', q: '怎麼給？可以和哪些藥同管路？', field: 'compat', test: function (it) { return has(it, 'compat') || it.tags.indexOf('給藥途徑') >= 0; } },
     T08: { name: '磨粉與管灌', q: '可以磨粉、剝半或管灌嗎？', field: 'tube', alt: { field: 'nurse', seg: '給藥途徑' }, test: function (it) { return it.flags.tube; } },
-    T09: { name: '高警訊與危害藥品', q: '需要雙人核對或額外防護嗎？', field: 'warn', test: function (it) { return it.hi === 'Y' || it.flags.hazard; } },
+    T09: { name: '高警訊與危害藥品', q: '需要雙人核對或額外防護嗎？', field: 'warn', test: function (it) { return it.hi === 'Y' || it.hi === '?' || it.flags.hazard; } },
     T10: { name: '監測', q: '用藥期間要追蹤什麼？', field: 'note', test: function (it) { return has(it, 'note') || it.tags.indexOf('監測') >= 0; } },
     T11: { name: '禁忌併用', q: '哪些藥不可以一起用？', field: 'ddi', test: function (it) { return has(it, 'ddi') && !it.flags.ddiNone; } },
     T12: { name: '儲存與冷藏', q: '開封後怎麼保存？放多久？', field: 'store', test: function (it) { return has(it, 'store') || it.flags.cold; } },
@@ -84,6 +84,7 @@
   }
 
   function loadGsi() {
+    if (inAppBrowser()) { showExternal(); return; }
     if (window.google && google.accounts) { initGsi(); return; }
     var sc = document.createElement('script');
     sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
@@ -96,6 +97,17 @@
     showLogin('');
     google.accounts.id.renderButton($('#gsiBtn'), { theme: 'outline', size: 'large', text: 'signin_with', locale: 'zh-TW', width: 300 });
     if (!S.shared) google.accounts.id.prompt();
+  }
+
+  /* LINE、Facebook 等 App 內建瀏覽器無法使用 Google 登入：先說明怎麼用外部瀏覽器開啟 */
+  function inAppBrowser() { return /\bLine\/|FBAN|FBAV|Instagram|MicroMessenger/i.test(navigator.userAgent); }
+  function showExternal() {
+    var isLine = /\bLine\//i.test(navigator.userAgent), url = location.origin + location.pathname + '?openExternalBrowser=1' + location.hash;
+    showLogin('');
+    $('#gsiBtn').innerHTML = '<p>這個 App 內建的瀏覽器不能用 Google 登入，請改用手機的瀏覽器開啟。</p>' +
+      (isLine ? '<p><a class="btn primary" href="' + esc(url) + '">用手機瀏覽器開啟</a></p>' : '<p>請按右上角選單，選「用瀏覽器開啟」。</p>') +
+      '<p><button type="button" class="btn" id="btnCopyUrl">複製網址</button></p>';
+    $('#btnCopyUrl').onclick = function () { copyText(url).then(function () { $('#loginMsg').textContent = '已複製，請貼到 Safari 或 Chrome。'; }, function () { $('#loginMsg').textContent = url; }); };
   }
 
   function showLogin(msg) {
@@ -361,8 +373,9 @@
     if (it.status === '待上架') b.push('<span class="chip">待上架</span>');
     if (it.isNew) b.push('<span class="chip ok">新進品項</span>');
     if (it.hi === 'Y') b.push('<span class="chip hi">高警訊</span>');
-    if (it.warn.some(function (w) { return w.c === 'C5'; })) b.push('<span class="chip warn">高警訊標示待確認</span>');
+    if (it.hi === '?') b.push('<span class="chip warn">高警訊標示待確認</span>');
     if (it.flags.cold) b.push('<span class="chip">需冷藏</span>');
+    if (!compact && it.flags.coldTbd) b.push('<span class="chip warn">冷藏標示未填</span>');
     if (it.flags.nhi) b.push('<span class="chip">健保有規定</span>');
     if (it.flags.insulin) b.push('<span class="chip">胰島素</span>');
     if (it.flags.fall) b.push('<span class="chip">防跌</span>');
@@ -372,7 +385,7 @@
   }
 
   function isSuspended(it, sec) {
-    return S.suspended.some(function (s) { return it.codes.indexOf(s.code) >= 0 && (sec ? s.section === sec : true); });
+    return S.suspended.some(function (s) { return it.codes.indexOf(s.code) >= 0 && (!s.id || s.id === it.id) && (sec ? s.section === sec : true); });
   }
 
   /* ---------- 底部常用列（手機） ---------- */
@@ -462,15 +475,19 @@
     setMain('<h1 class="page">手冊中找不到「' + esc(q) + '」</h1><p class="loading">正在查院內藥品主檔…</p>', '查無結果');
     api('lookup', { q: q }).then(function (r) {
       var html = '<h1 class="page">手冊中找不到「' + esc(q) + '」</h1>';
-      if (r.hits.length) {
-        html += '<div class="alertbox warn"><h3>院內藥品主檔有以下品項，手冊資料建置中</h3><ul class="plain">' + r.hits.map(function (h, i) {
-          return '<li><span class="code">' + esc(h.code) + '</span> ' + esc(h.name) + ' <button class="btn small" data-need="' + i + '">我需要這個藥的資料</button></li>';
-        }).join('') + '</ul><p class="small">建置前請先查仿單或洽藥師' + esc(contact()) + '。按「我需要」會讓藥劑科優先建置。</p></div>';
-      } else if (S.boot.catalogSize) {
-        html += '<p>院內藥品主檔也沒有符合「' + esc(q) + '」的品項。可能是院外藥品、已不再進用，或名稱拼法不同。</p>';
-      } else {
-        html += '<p>請確認名稱、規格或院內代碼，也可只輸入藥名前幾個字。</p>';
+      var inBook = r.hits.filter(function (h) { return h.id && S.byId[h.id]; }), notBuilt = r.hits.filter(function (h) { return !(h.id && S.byId[h.id]); });
+      if (inBook.length) {
+        html = '<h1 class="page">「' + esc(q) + '」在手冊中的名稱</h1><div class="field" style="padding:12px"><h3>手冊有這個藥，名稱寫法不同</h3><ul class="plain">' + inBook.map(function (h) {
+          return '<li><a href="#/item/' + encodeURIComponent(h.id) + '">' + esc(S.byId[h.id].name) + '</a> <span class="muted small">主檔名稱：' + esc(h.name) + '（' + esc(h.code) + '）</span></li>';
+        }).join('') + '</ul></div>';
       }
+      if (notBuilt.length) {
+        html += '<div class="alertbox warn"><h3>院內藥品主檔有以下品項，手冊資料建置中</h3><ul class="plain">' + notBuilt.map(function (h) {
+          return '<li><span class="code">' + esc(h.code) + '</span> ' + esc(h.name) + ' <button class="btn small" data-need="' + r.hits.indexOf(h) + '">我需要這個藥的資料</button></li>';
+        }).join('') + '</ul><p class="small">建置前請先查仿單或洽藥師' + esc(contact()) + '。按「我需要」會讓藥劑科優先建置。</p></div>';
+      }
+      if (!r.hits.length) html += r.catalogSize ? '<p>院內藥品主檔也沒有符合「' + esc(q) + '」的品項。可能是院外藥品、已不再進用，或名稱拼法不同。</p>'
+        : '<p>目前無法查詢院內藥品主檔，不能判斷院內是否有此藥。請洽藥師' + esc(contact()) + '。</p>';
       html += '<p><button class="btn" id="btnMissReport">回報缺少的藥品</button></p>';
       setMain(html, '查無結果');
       $$('[data-need]').forEach(function (b) {
@@ -557,7 +574,16 @@
   }
 
   /* ---------- 異動公告、常用藥、我的回報 ---------- */
-  function viewChanges() { setMain('<h1 class="page">異動公告（近 30 日）</h1>' + changesList(S.boot.changes || []), '異動公告'); }
+  function viewChanges(page) {
+    setMain('<h1 class="page">異動公告（近 30 日）</h1><p class="loading">載入中…</p>', '異動公告');
+    api('changes_page', { page: page || 1 }).then(function (r) {
+      if (!/^#\/changes/.test(location.hash)) return;
+      var nav = r.pages > 1 ? '<div class="actions"><button type="button" class="btn small" id="chPrev"' + (r.page <= 1 ? ' disabled' : '') + '>上一頁</button><span class="muted small">第 ' + r.page + '／' + r.pages + ' 頁</span><button type="button" class="btn small" id="chNext"' + (r.page >= r.pages ? ' disabled' : '') + '>下一頁</button></div>' : '';
+      setMain('<h1 class="page">異動公告（近 30 日）</h1><p class="muted small">共 ' + r.total + ' 筆，新的在前。</p>' + nav + changesList(r.rows) + nav, '異動公告');
+      $$('#chPrev').forEach(function (b) { b.onclick = function () { viewChanges(r.page - 1); window.scrollTo(0, 0); }; });
+      $$('#chNext').forEach(function (b) { b.onclick = function () { viewChanges(r.page + 1); window.scrollTo(0, 0); }; });
+    }).catch(function (e) { setMain('<h1 class="page">異動公告（近 30 日）</h1><p class="msg">' + esc(errText(e)) + '，以下為裝置內最近 300 筆。</p>' + changesList(S.boot.changes || []), '異動公告'); });
+  }
 
   function viewFav() {
     var list = S.fav.map(function (c) { return (S.byCode[norm(c)] || [])[0]; }).filter(Boolean);
@@ -861,7 +887,7 @@
     $$('[data-share]').forEach(function (b) {
       b.onclick = function () {
         var k = b.dataset.share;
-        var url = location.origin + location.pathname + '#/item/' + encodeURIComponent(it.id) + '/' + k + '//' + (S.version || '').slice(0, 4) + '-' + (S.version || '').slice(4, 6) + '-' + (S.version || '').slice(6, 8);
+        var url = location.origin + location.pathname + '?openExternalBrowser=1#/item/' + encodeURIComponent(it.id) + '/' + k + '//' + (S.version || '').slice(0, 4) + '-' + (S.version || '').slice(4, 6) + '-' + (S.version || '').slice(6, 8);
         copyText(it.name + '｜' + (F[k] || k) + '\n' + url).then(function () { toast('已複製連結；對方需登入才看得到'); }, function () { toast('無法複製'); });
       };
     });
@@ -885,11 +911,19 @@
     });
   }
 
+  function hiText(it) {
+    var n = it.hiNote ? '\n' + it.hiNote : '';
+    if (it.hi === 'Y') return '是（依院內規定核對）' + n;
+    if (it.hi === 'N') return '否' + n;
+    if (it.hi === '?') return '標示待確認，請依高警訊流程處理' + n;
+    return '未填，請洽藥劑科' + contact();
+  }
+
   function preCheck(it) {
     fresh(it).then(function (b) {
       var f = b.f || {};
       var rows = [
-        ['高警訊', it.hi === 'Y' ? '是（依院內規定核對）' : (it.hi === 'N' ? '否' : '未標示')],
+        ['高警訊', hiText(it)],
         ['危害藥品', it.flags.hazard ? '是：' + (tagText(f.nurse, '危害') || '見醫護用藥須知') : ''],
         ['給藥途徑', tagText(f.nurse, '給藥途徑')],
         ['磨粉、剝半、管灌', f.tube || ''],
@@ -1107,7 +1141,7 @@
     impact();
     $('#opGo').onclick = function () {
       var codes = impact(); if (!codes.length) return;
-      var p = { op: op, codes: codes };
+      var p = { op: op, codes: codes, id: it.id };
       o.fields.forEach(function (fd) { var el = $('#op_' + fd[0]); if (el) p[fd[0]] = el.value; });
       if (op === 'swap') { p.oldCode = it.codes[0]; if (!p.newCode) { toast('請填新品項代碼'); return; } if (!(S.byCode[norm(p.newCode)] || []).length) { toast('找不到新品項代碼 ' + p.newCode + '；請先在來源表加列並同步'); return; } }
       if (p.replaceBy && !(S.byCode[norm(p.replaceBy)] || []).length) { toast('找不到替代品項代碼 ' + p.replaceBy); return; }
@@ -1137,7 +1171,8 @@
   function modal(title, html) {
     $('#modalTitle').textContent = title; $('#modalBody').innerHTML = html; $('#modal').hidden = false;
     $$('[data-close]', $('#modal')).forEach(function (b) { b.addEventListener('click', closeModal); });
-    var first = $('input,select,textarea,button', $('#modalBody')); if (first) first.focus();
+    var first = $('input,select,textarea,button', $('#modalBody')); if (first) first.focus({ preventScroll: true });
+    [$('#modal'), $('#modalBody'), $('#modalBody').parentNode].forEach(function (el) { el.scrollTop = 0; });
   }
   function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
   function toast(t) { var el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(el._t); el._t = setTimeout(function () { el.hidden = true; }, 4000); }
