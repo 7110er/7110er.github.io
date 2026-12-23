@@ -1,4 +1,4 @@
-/* 院內藥物資訊查詢系統｜前端 1.2.0
+/* 院內藥物資訊查詢系統｜前端 1.3.0
  * 原則：前端不做授權判定，所有藥品內容經後端驗證登入與名單後才回傳；
  * 藥品內容只放在記憶體，不寫入瀏覽器儲存空間；文字照試算表原文顯示，不改寫、不翻譯、不計算。
  * 複製與列印前一律向伺服器重新取得內容，撤下或離線時不輸出。
@@ -171,7 +171,7 @@
   }
 
   function loadAll() {
-    return api('all').then(function (r) { S.items = r.items || {}; S.allLoaded = true; }).catch(function () {});
+    return Promise.all([api('all').then(function (r) { S.items = r.items || {}; S.allLoaded = true; }).catch(function () {}), loadX()]).then(function () { var m = /^#\/item\//.test(location.hash); if (m && S.x && !$('.xi') && $('#modal').hidden) route(true); });
   }
 
   /* ---------- 後端呼叫 ---------- */
@@ -202,7 +202,7 @@
   function logout(msg) {
     if (S.session) post({ action: 'logout', session: S.session }).catch(function () {});
     flushTrack();
-    S.session = null; S.items = {}; S.index = []; S.byId = {}; S.byCode = {}; S.boot = null; S.allLoaded = false; S.events = [];
+    S.session = null; S.items = {}; S.index = []; S.byId = {}; S.byCode = {}; S.boot = null; S.allLoaded = false; S.events = []; S.x = null; S.xLast = '';
     if (S.shared) { S.recent = []; S.fav = []; }
     clearTimeout(S.idleTimer); clearInterval(S.pingTimer);
     try { sessionStorage.removeItem('di_sess'); sessionStorage.removeItem('di_place'); google.accounts.id.disableAutoSelect(); } catch (e) {}
@@ -833,6 +833,82 @@
   }
 
   /* 食藥署藥品仿單查詢平台：以許可證字號直接開啟，按鈕上顯示字號供核對 */
+  /* ---------- ⓘ 外部資料庫：只產生網址，不讀取也不存內容 ---------- */
+  function loadX() {
+    if (!feat('xdb')) { S.x = null; return Promise.resolve(); }
+    return api('xlinks').then(function (r) { S.x = r.off ? null : r; }).catch(function () { S.x = null; });
+  }
+  function xRow(it) {
+    var n = it.name.toLowerCase(), hit = null;
+    (S.x.rows || []).some(function (r) { if (it.codes.indexOf(r[0]) >= 0 && (!r[1] || n.indexOf(r[1]) >= 0)) { hit = r; return true; } return false; });
+    if (!hit && it.atc) S.x.rows.some(function (r) { if (r[0] === it.atc && (!r[1] || n.indexOf(r[1]) >= 0)) { hit = r; return true; } return false; });
+    return hit;
+  }
+  function xTerm(it, row) {
+    if (row && row[2]) return row[2];
+    var k = String(it.ingKey || '').replace(/[／\/+]/g, ' ').replace(/\s+/g, ' ').trim();
+    return /[a-z]{3}/i.test(k) ? k : '';
+  }
+  function xEntries(it, field) {
+    if (!S.x) return [];
+    var row = xRow(it), q = xTerm(it, row), out = [], inj = FORMS[2][1].test(it.name), oral = /\btab|\bcap|錠|膠囊|syrup|solution|suspension|granul|powder|gra?\.|糖漿|口服/i.test(it.name) && !inj;
+    var fill = function (t, o) { return t.replace(/\{(\w+)\}/g, function (m, k) { return encodeURIComponent(o[k] || ''); }); };
+    S.x.map.forEach(function (m) {
+      if (m[0] !== field) return;
+      if (m[2] === '注射' && oral) return;
+      if (m[2] === '口服' && inj) return;
+      S.x.src.forEach(function (s) {
+        if (s.mode === '隱藏') return;
+        var id = row ? { lexi: row[3], mdx: row[4], utd: row[5] }[s.k] : '', url = '', direct = false;
+        if (s.k === 'lexi' && !m[3]) return;
+        if (s.k === 'mdx' && !m[4] && !m[5]) return;
+        if (s.k === 'utd' && !m[7]) return;
+        if (id && s.mode === '直達') {
+          if (s.k === 'lexi') { url = fill(s.doc, { id: id, sec: m[3] }); direct = true; }
+          if (s.k === 'mdx' && m[4]) { var a = m[4].split('/'); url = fill(s.doc, { id: id, sec1: a[0], sec2: a[1] }); direct = true; }
+          if (s.k === 'utd' && row[6][m[6]]) { url = fill(s.doc, { id: id, sec: row[6][m[6]] }); direct = true; }
+        }
+        if (!url && q) url = fill(s.find, { q: q, w: { lexi: '', mdx: m[5] || m[1], utd: m[7] }[s.k] });
+        if (!url || !/^https:\/\//.test(url)) return;
+        out.push({ src: s.k, srcName: s.name, name: m[1], direct: direct, url: S.x.proxy ? S.x.proxy + url : url });
+      });
+    });
+    /* 搜尋式連結同一資料庫、同一網址只留一筆 */
+    var seen = {}; out = out.filter(function (e) { if (seen[e.url]) return false; seen[e.url] = 1; return true; });
+    var order = S.x.src.map(function (s) { return s.k; }); if (S.xLast) order = [S.xLast].concat(order.filter(function (k) { return k !== S.xLast; }));
+    return out.sort(function (a, b) { return order.indexOf(a.src) - order.indexOf(b.src); });
+  }
+  function xButton(it, k) {
+    if (!S.x || !xEntries(it, k).length) return '';
+    return '<button type="button" class="xi" data-xdb="' + esc(k) + '" title="外部資料庫" aria-label="' + esc(F[k] || k) + '：查外部資料庫">ⓘ</button>';
+  }
+  function openX(it, k) {
+    var row = xRow(it), list = xEntries(it, k), by = {}, order = [];
+    list.forEach(function (e) { if (!by[e.src]) { by[e.src] = []; order.push(e.src); } by[e.src].push(e); });
+    var pend = row && row[7] === 1 && S.boot.user.isAdmin;
+    modal((F[k] || k) + '｜外部資料庫', '<p class="muted small">' + esc(it.name) + '</p>' + order.map(function (s) {
+      return '<h3 class="xsrc">' + esc(by[s][0].srcName) + '</h3><ul class="xlist">' + by[s].map(function (e) {
+        return '<li><a target="_blank" rel="noopener noreferrer" data-xs="' + e.src + '" href="' + esc(e.url) + '"><span>' + esc(e.direct ? e.name : e.src === 'lexi' ? '搜尋此藥' : '搜尋：' + e.name) + '</span><span class="chip' + (e.direct ? ' ok' : '') + '">' + (e.direct ? '直達' : '需再點一次') + '</span></a></li>';
+      }).join('') + '</ul>';
+    }).join('') + (it.lic && it.lic.length && feat('insert') ? '<h3 class="xsrc">台灣仿單</h3>' + insertLinks(it) : '') +
+      '<p class="muted small">需在院內網路或已登入資料庫。國外資料庫的適應症與劑量，不一定與台灣核准內容相同。</p>' +
+      (pend ? '<div class="notice">直達編號由 AI 依標題核對，尚待藥師確認；確認前其他人只看到搜尋連結。<div class="linkrow"><button type="button" class="btn small" id="xOk">連結都正確，確認</button></div></div>' : '') +
+      (S.boot.user.isAdmin ? '<details><summary>貼網址更正編號</summary><p class="muted small">在資料庫開啟這個藥的專論，複製網址貼到這裡。</p><input class="filterin" id="xUrl" placeholder="https://"><div class="linkrow"><button type="button" class="btn small" id="xSet">更新</button></div></details>' : '') +
+      '<div class="actions"><button type="button" class="btn" id="xBad">連結不對</button><button type="button" class="btn" data-close>關閉</button></div>');
+    $$('[data-xs]').forEach(function (a) { a.addEventListener('click', function () { S.xLast = a.dataset.xs; track(it.codes[0], 'x:' + a.dataset.xs + ':' + k); }); });
+    var done = function (r) { toast(r.message || '已更新'); return loadX().then(function () { openX(it, k); }); };
+    var fail = function (e) { toast({ BAD_MDX_URL: '請用 Micromedex「深入解答」頁上、網址含 contentSetId=31 的連結', BAD_URL: '認不出這個網址，請貼專論頁的網址' }[e.message] || errText(e)); };
+    var ok = $('#xOk'); if (ok) ok.onclick = function () { ok.disabled = true; api('admin_xdb', { op: 'confirm', key: row[0], has: row[1] }).then(done).catch(function (e) { ok.disabled = false; fail(e); }); };
+    var st = $('#xSet'); if (st) st.onclick = function () {
+      var key = row ? row[0] : (it.atc || it.codes[0]);
+      st.disabled = true; api('admin_xdb', { op: 'set', key: key, has: row ? row[1] : '', q: xTerm(it, row), url: $('#xUrl').value }).then(done).catch(function (e) { st.disabled = false; fail(e); });
+    };
+    $('#xBad').onclick = function () {
+      openReport(it, F[k] || k, '連結失效');
+      $('#repText').value = '哪一個資料庫：' + order.map(function (s) { return by[s][0].srcName; }).join('、') + '（請刪去正常的）\n段落：' + (F[k] || k) + '\n實際看到：';
+    };
+  }
+
   function insertLinks(it) {
     if (!feat('insert') || !it.lic || !it.lic.length) return '';
     var by = {}, order = [];
@@ -891,7 +967,7 @@
     var fu = body.fu && body.fu[k];
     var h = '<div class="field" id="' + id + '"><header><h3>' + esc(name) + (fu && daysAgo(fu) <= 30 ? ' <span class="chip ok">' + esc(fu) + ' 修正</span>' : '') + '</h3><span class="tools">' +
       (empty ? '' : '<button type="button" data-copy="' + esc(k) + '">複製</button><button type="button" data-share="' + esc(k) + '">分享這一段</button>') +
-      (parts ? '<button type="button" data-raw="' + esc(k) + '">看原文</button>' : '') + '</span></header>';
+      (parts ? '<button type="button" data-raw="' + esc(k) + '">看原文</button>' : '') + xButton(it, k) + '</span></header>';
     if (conflict) h += '<div class="notice">此項有兩版內容，尚待確認；兩版都列在下方。</div>';
     if (it.noPrint.indexOf(k) >= 0) h += '<div class="notice">此項含查核註記，整理完成前不列入病人衛教單。</div>';
     if (empty) {
@@ -1042,6 +1118,7 @@
         }).catch(function (e) { toast('無法確認最新內容，暫不複製：' + errText(e)); });
       };
     });
+    $$('[data-xdb]').forEach(function (b) { b.onclick = function () { openX(it, b.dataset.xdb); }; });
     $$('[data-share]').forEach(function (b) {
       b.onclick = function () {
         var k = b.dataset.share;
@@ -1149,7 +1226,7 @@
   function openReport(it, section, kind) {
     modal('回報疑義', '<form class="form" id="repForm">' +
       '<p class="muted small">品項：' + esc(it.name) + '（' + esc((it.codes || []).join('、')) + '）｜資訊區：' + esc(section) + '</p>' +
-      '<label for="repKind">類別</label><select id="repKind"><option>一般疑義</option><option>立即危害</option><option>找不到藥</option></select>' +
+      '<label for="repKind">類別</label><select id="repKind"><option>一般疑義</option><option>立即危害</option><option>找不到藥</option><option>連結失效</option></select>' +
       '<p class="hint">立即危害：錯藥、錯劑量、錯途徑、錯濃度、回收未撤，會同時通知管理者。</p>' +
       '<label for="repText">內容</label><textarea id="repText" maxlength="1000" required placeholder="哪一段有疑義、正確內容或依據是什麼"></textarea>' +
       '<p class="hint">請勿填寫病人姓名、病歷號或床號。處理進度可在選單「我的回報」查看。</p>' +
@@ -1228,6 +1305,9 @@
           var open = t.miss.filter(function (m) { return !search(norm(m.q)).hits.length; }), done = t.miss.length - open.length;
           return (open.length ? '<p class="muted small">按「設成別名」後選一個品項，下次搜尋這個字就找得到。</p><ul class="plain">' + open.slice(0, 20).map(function (m) { return '<li>' + esc(m.q) + '（' + m.n + ' 次） <button class="btn small" data-alias="' + esc(m.q) + '">設成別名</button></li>'; }).join('') + '</ul>' : '<p class="muted">沒有待處理的字詞。</p>') + (done ? '<p class="muted small">另有 ' + done + ' 個字詞現在已查得到。</p>' : '');
         })() +
+        (t.xdb ? '<h2 class="sec">外部資料庫連結（ⓘ）</h2><p>對照 ' + t.xdb.total + ' 列：已核對 ' + t.xdb.ok + '、藥師已確認 ' + t.xdb.sure + '；待對照 ' + t.xdb.missN + '。</p><p class="muted small">未經藥師確認的列，只有管理者看得到直達連結，其他人走搜尋。可在藥品頁 ⓘ 內逐一確認，或在控制台「外部資料庫對照」分頁的「藥師確認」欄整批填姓名。</p>' + t.xdb.src.map(function (x) {
+          return '<div class="featrow"><div><b>' + esc(x.name) + '</b><div class="muted small">近 30 天點 ' + x.clicks + ' 次；近 7 天失效回報 ' + x.bad + ' 件' + (x.bad >= 3 ? '，<b>建議先改為只用搜尋</b>' : '') + '</div></div><div class="linkrow">' + ['直達', '只用搜尋', '隱藏'].map(function (v) { return '<button type="button" class="btn small' + (x.mode === v ? ' primary' : '') + '" aria-pressed="' + (x.mode === v) + '" data-xmode="' + x.k + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
+        }).join('') + (t.xdb.missN ? '<details><summary>待對照（' + t.xdb.missN + '）</summary><p>' + t.xdb.miss.map(function (m) { return esc(m.key) + ' ' + esc(m.name); }).join('、') + '</p></details>' : '') : '') +
         '<h2 class="sec">功能開關</h2><p class="muted small">「管理者」＝只有管理者看得到，試用確認後再開放給全部人。</p>' + (t.features || []).map(function (f) {
           return '<div class="featrow"><div><b>' + esc(f.name) + '</b><div class="muted small">' + esc(f.note) + '</div></div><div class="linkrow">' + ['全部', '管理者', '關閉'].map(function (v) { return '<button type="button" class="btn small' + (f.value === v ? ' primary' : '') + '" aria-pressed="' + (f.value === v) + '" data-feat="' + f.key + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
         }).join('') +
@@ -1260,6 +1340,7 @@
       if (b.dataset.val === '全部' && !confirmBox('開放給全部使用者？')) return;
       b.disabled = true; api('admin_feature', { key: b.dataset.feat, value: b.dataset.val }).then(afterAdmin).catch(function (e) { b.disabled = false; toast(errText(e)); });
     }; });
+    $$('[data-xmode]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('admin_xdb', { op: 'mode', src: b.dataset.xmode, value: b.dataset.val }).then(function (r) { return loadX().then(function () { return afterAdmin(r); }); }).catch(function (e) { b.disabled = false; toast(errText(e)); }); }; });
     $$('[data-alias]').forEach(function (b) { b.onclick = function () { aliasModal(b.dataset.alias); }; });
     $('#btnSync').onclick = function () {
       var b = this; b.disabled = true; b.textContent = '同步中…（約 30–60 秒）';

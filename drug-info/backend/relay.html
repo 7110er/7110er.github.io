@@ -1,6 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>relay</title>
-<script>
-fetch('Code.gs?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (t) {
-  (window.opener || window.parent).postMessage({ kind: 'drug-info-code', text: t }, 'https://script.google.com');
-});
-</script>

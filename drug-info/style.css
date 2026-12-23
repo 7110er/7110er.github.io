@@ -171,3 +171,8 @@ details.atcg>summary{padding:12px 4px;cursor:pointer;font-weight:600;min-height:
 
 main p,main li{overflow-wrap:anywhere}
 main .filterin{max-width:100%;box-sizing:border-box}
+
+.tools button.xi{min-width:44px;font-size:1.15rem;line-height:1;color:var(--accent,#1b3a63)}
+.xsrc{margin:14px 0 4px;font-size:1rem}
+.xlist{list-style:none;margin:0;padding:0}
+.xlist a{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;margin:6px 0;text-decoration:none}
