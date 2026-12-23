@@ -1150,7 +1150,7 @@ function syncNow(opt) {
     var codeOwners = {};
     rows.forEach(function (row) { if (row.id) row.codes.forEach(function (c) { (codeOwners[c] = codeOwners[c] || []).push(row.id); }); });
     var firstSeen = (prev && prev.firstSeen) || null;
-    var newFirst = {};
+    var newFirst = {}, sameIds = {};
     var items = {}, index = [];
     rows.forEach(function (row, i) {
       if (!row.id) return;
@@ -1167,7 +1167,12 @@ function syncNow(opt) {
       newFirst[row.id] = (firstSeen && firstSeen[row.id]) || (firstSeen ? today : '2000-01-01');
       it.isNew = daysBetween_(newFirst[row.id], today) < (Number(setting_('新進品項標示天數')) || 30);
       index.push(it);
-      items[row.id] = { id: row.id, codes: row.codes, name: it.name, f: row.f, x: row.x, h: hashObj_(row.f, row.x) };
+      items[row.id] = { id: row.id, codes: row.codes, name: it.name, f: row.f, x: row.x };
+      /* 文字與上一版相同就沿用雜湊值；雜湊是遠端服務呼叫，全部重算是同步逾時的主因 */
+      var pi0 = prev && prev.items && prev.items[row.id], ph0 = prev && prev.hashes && prev.hashes[row.id];
+      row.same = !!(pi0 && pi0.h && ph0 && ph0.fh && ph0.h === pi0.h && JSON.stringify([pi0.f, pi0.x]) === JSON.stringify([row.f, row.x]));
+      if (row.same) sameIds[row.id] = 1;
+      items[row.id].h = row.same ? pi0.h : hashObj_(row.f, row.x);
     });
 
     /* 6. 來源缺列：沿用上一版內容 14 天，期間標示「來源已移除，待確認」 */
@@ -1211,7 +1216,9 @@ function syncNow(opt) {
     var baseline = !(prev && prev.hashes);
     var added = 0, modified = 0, removed = 0, statusChanged = 0, changeRows = [], riskRows = [];
     index.forEach(function (it) {
-      var body = items[it.id], fh = fieldHashes_(body.f), mh = statusHash_(it);
+      var body = items[it.id], oh = prev && prev.hashes && prev.hashes[it.id], pv = prevIds[it.id];
+      var fh = oh && oh.fh && (sameIds[it.id] || it.orphan) && oh.h === body.h ? oh.fh : fieldHashes_(body.f);
+      var mh = oh && oh.m && pv && statusKey_(pv) === statusKey_(it) ? oh.m : statusHash_(it);
       hashes[it.id] = { h: body.h, n: it.name, fh: fh, m: mh };
       var old = prev && prev.hashes ? prev.hashes[it.id] : null;
       var fu = fupd[it.id] || {};
@@ -1272,7 +1279,8 @@ function syncNow(opt) {
   }
 }
 
-function statusHash_(it) { return sha_(JSON.stringify([it.status, it.stopDate, it.pendingStop || '', it.replaceBy, it.notice, it.codeStatus, !!it.orphan])).slice(0, 16); }
+function statusKey_(it) { return JSON.stringify([it.status, it.stopDate, it.pendingStop || '', it.replaceBy, it.notice, it.codeStatus, !!it.orphan]); }
+function statusHash_(it) { return sha_(statusKey_(it)).slice(0, 16); }
 
 /* 回復版本後的暫停期間：只重算狀態與高警訊裁定，內容固定為回復版，不讀來源 */
 function refreshStatus_() {
