@@ -1,6 +1,6 @@
 /**
  * 院內藥物資訊查詢系統｜後端（Apps Script，綁定「藥品治療手冊_控制台」）
- * 版本：1.2.0
+ * 版本：1.3.0
  *
  * 原則
  * - 主表（工作表1，IMPORTRANGE 自來源表「新手冊」）為唯一內容來源；本程式不改寫任何主表文字。
@@ -10,7 +10,7 @@
  * - 「暫停顯示」分頁勾選後，伺服器端即不回傳該品項或該資訊區。
  */
 
-var APP_VERSION = '1.2.0';
+var APP_VERSION = '1.3.0';
 var SYNC_BUDGET_MS = 240000; /* 同步時間預算；Apps Script 單次上限 360 秒 */
 
 var TAB = {
@@ -33,7 +33,9 @@ var TAB = {
   HELP: '說明',
   HIRULE: '高警訊裁定',
   AUX: '品項輔助資料',
-  LINT: '撰寫檢核'
+  LINT: '撰寫檢核',
+  XDB: '外部資料庫對照',
+  XMAP: '段落對照'
 };
 
 /* ---------- 欄位定義：表頭第一行（去空白）→ 內部欄位 ---------- */
@@ -107,6 +109,8 @@ function doPost(e) {
       case 'miss': return json_(saveMiss_(p));
       case 'items': return json_(someItems_(user, p));
       case 'lint': requirePharm_(user); return json_(lintOf_(p));
+      case 'xlinks': return json_(xlinks_(user));
+      case 'admin_xdb': requireAdmin_(user); return json_(adminXdb_(user, p));
       case 'admin_feature': requireAdmin_(user); return json_(setFeature_(user, p));
       case 'changes_page': return json_(changesPage_(p));
       case 'lookup': return json_(lookup_(p));
@@ -285,7 +289,8 @@ var FEATURES = [
   ['insert', '功能：食藥署仿單', '藥品頁直接開啟食藥署藥品仿單查詢平台'],
   ['same', '功能：同成分依 ATC', '同成分清單改用 ATC 與成分名稱共同判定'],
   ['dept', '功能：科別 ATC 清單', '科別頁依 ATC 範圍分群；待各科代表確認範圍'],
-  ['lint', '功能：寫法提醒', '藥師在藥品頁看到本頁的寫法問題']
+  ['lint', '功能：寫法提醒', '藥師在藥品頁看到本頁的寫法問題'],
+  ['xdb', '功能：外部資料庫連結', '每段旁的 ⓘ，直接開 Lexidrug、Micromedex、UpToDate 的對應段落']
 ];
 function featureValue_(label) { var v = setting_(label); return ['全部', '管理者', '關閉'].indexOf(v) >= 0 ? v : '關閉'; }
 function featuresFor_(user) {
@@ -306,6 +311,140 @@ function setFeature_(user, p) {
   CacheService.getScriptCache().remove('c:settings');
   return { ok: true, message: f[1] + ' 已改為「' + p.value + '」' };
 }
+
+/* ---------- 外部資料庫連結（ⓘ）：只存專論編號與段落代號，不存資料庫內容 ---------- */
+var XSRC = [
+  ['lexi', 'Lexidrug', 'https://online.lexi.com/lco/action/doc/retrieve/docid/multinat_f/{id}#{sec}', 'https://online.lexi.com/lco/action/search?q={q}&t=name'],
+  ['mdx', 'Micromedex', 'https://www.micromedexsolutions.com/micromedex2/librarian/PFDefaultActionId/evidencexpert.IntermediateToDocumentLink?contentSetId=31&docId={id}&topicId={sec1}&subtopicId={sec2}', 'https://www.micromedexsolutions.com/micromedex2/librarian/PFDefaultActionId/evidencexpert.DoIntegratedSearch?SearchTerm={q}%20{w}&UserSearchTerm={q}%20{w}&SearchFilter=filterNone&navitem=searchGlobal'],
+  ['utd', 'UpToDate', 'https://www.uptodate.com/contents/{id}-drug-information#{sec}', 'https://www.uptodate.com/contents/search?search={q}%20{w}']
+];
+var XMODES = ['直達', '只用搜尋', '隱藏'];
+function xSettingRows_() {
+  var o = [];
+  XSRC.forEach(function (x) {
+    o.push(['外部資料庫：' + x[1], '直達', '直達＝開到指定段落；只用搜尋＝廠商改版時暫用；隱藏＝不顯示']);
+    o.push(['外部資料庫網址：' + x[1] + ' 專論', x[2], '{id}＝專論編號、{sec}＝段落代號；廠商改網址時改這裡']);
+    o.push(['外部資料庫網址：' + x[1] + ' 搜尋', x[3], '{q}＝英文學名、{w}＝段落字']);
+  });
+  o.push(['外部資料庫：代理前綴', '', '圖書館有代理登入時填網址前綴（以 https:// 開頭），沒有就留白']);
+  return o;
+}
+/* 列：0 鍵、1 名稱包含、2 查詢名、3 Lexidrug、4 標題、5 Micromedex、6 標題、7 UpToDate、8 段落代號、9 狀態、10 核對方式、11 核對日、12 藥師確認、13 備註 */
+function readXdb_() {
+  var sh = ensureTab_(TAB.XDB);
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 14).getDisplayValues().map(function (r) { return r.map(function (c) { return String(c).trim(); }); });
+}
+function xlinks_(user) {
+  if (!featuresFor_(user).xdb) return { ok: true, off: true };
+  var hit = getBig_('xdb'), data;
+  if (hit) data = JSON.parse(hit);
+  else {
+    data = {
+      rows: readXdb_().filter(function (r) { return r[0] && r[9] !== '停用'; }).map(function (r) {
+        var u = {}; r[8].split(/\s+/).forEach(function (x) { var m = x.match(/^([a-z]+):(F\d+)$/); if (m) u[m[1]] = m[2]; });
+        return [r[0], r[1].toLowerCase(), r[2], /^\d+$/.test(r[3]) ? r[3] : '', /^[A-Za-z0-9]+$/.test(r[5]) ? r[5] : '', /^[a-z0-9-]+$/.test(r[7]) ? r[7] : '', u, r[9] === '已核對' ? (r[12] ? 2 : 1) : 0];
+      }),
+      map: xmapRows_()
+    };
+    putBig_('xdb', JSON.stringify(data));
+  }
+  data.ok = true;
+  data.src = XSRC.map(function (x) {
+    var ok = function (u, d) { return /^https:\/\//.test(u || '') ? u : d; };
+    return { k: x[0], name: x[1], mode: XMODES.indexOf(setting_('外部資料庫：' + x[1])) >= 0 ? setting_('外部資料庫：' + x[1]) : '直達', doc: ok(setting_('外部資料庫網址：' + x[1] + ' 專論'), x[2]), find: ok(setting_('外部資料庫網址：' + x[1] + ' 搜尋'), x[3]) };
+  });
+  var px = setting_('外部資料庫：代理前綴') || ''; data.proxy = /^https:\/\//.test(px) ? px : '';
+  /* 未經藥師確認的編號，只有管理者看得到直達；其他人走搜尋 */
+  if (!user.isAdmin) data.rows = data.rows.map(function (r) { return r[7] === 2 ? r : [r[0], r[1], r[2], '', '', '', {}, 0]; });
+  return data;
+}
+function xmapRows_() {
+  var sh = ensureTab_(TAB.XMAP);
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 8).getDisplayValues().map(function (r) { return r.map(function (c) { return String(c).trim(); }); }).filter(function (r) { return r[0] && r[1]; });
+}
+/* 貼上資料庫網址，取出編號 */
+function xParse_(url) {
+  var m;
+  url = String(url || '').trim();
+  if ((m = /online\.lexi\.com\/.*multinat_f\/(\d+)/.exec(url))) return ['lexi', m[1]];
+  if (/micromedexsolutions\.com/.test(url)) {
+    if (/contentSetId=31(&|$)/.test(url) && (m = /[?&]docId=([A-Za-z0-9]+)/.exec(url))) return ['mdx', m[1]];
+    throw new Error('BAD_MDX_URL');
+  }
+  if ((m = /uptodate\.com\/contents\/([a-z0-9-]+?)-drug-information/.exec(url))) return ['utd', m[1]];
+  throw new Error('BAD_URL');
+}
+function adminXdb_(user, p) {
+  if (p.op === 'mode') {
+    var src = XSRC.filter(function (x) { return x[0] === p.src; })[0];
+    if (!src || XMODES.indexOf(p.value) < 0) throw new Error('BAD_FEATURE');
+    putSetting_('外部資料庫：' + src[1], p.value, user);
+    return { ok: true, message: src[1] + ' 已改為「' + p.value + '」' };
+  }
+  var key = clip_(p.key, 40), has = clip_(p.has, 60).toLowerCase(), day = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd'), msg = '';
+  if (!key) throw new Error('NOT_FOUND');
+  var got = p.op === 'set' ? xParse_(p.url) : null;
+  withLock_(function () {
+    var sh = ensureTab_(TAB.XDB), rows = readXdb_(), at = -1;
+    rows.forEach(function (r, i) { if (at < 0 && r[0] === key && r[1].toLowerCase() === has) at = i + 2; });
+    if (p.op === 'confirm') {
+      if (at < 0 || rows[at - 2][9] !== '已核對') throw new Error('NOT_FOUND');
+      sh.getRange(at, 13).setValue(user.email + ' ' + day); msg = '已確認';
+    } else if (p.op === 'set') {
+      if (at < 0) { at = sh.getLastRow() + 1; sh.getRange(at, 1, 1, 14).setValues([[key, has, clip_(p.q, 80), '', '', '', '', '', '', '', '', '', '', '']]); }
+      var col = { lexi: 4, mdx: 6, utd: 8 }[got[0]];
+      sh.getRange(at, col).setNumberFormat('@').setValue(got[1]);
+      if (got[0] !== 'utd') sh.getRange(at, col + 1).setValue('（管理者貼網址）'); else sh.getRange(at, 9).setValue('');
+      sh.getRange(at, 10, 1, 4).setValues([['已核對', '管理者貼網址', day, user.email + ' ' + day]]); msg = '已更新編號';
+    } else throw new Error('BAD_OP');
+    ensureTab_(TAB.CHANGES).appendRow([day, key, '外部資料庫', p.op === 'confirm' ? '確認' : '修正', msg + (got ? '：' + got.join(' ') : ''), user.email]);
+  });
+  dropBig_('xdb');
+  return { ok: true, message: msg };
+}
+function putSetting_(label, value, user) {
+  withLock_(function () {
+    var sh = ss_().getSheetByName(TAB.SETTINGS), v = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues(), at = -1;
+    v.forEach(function (r, i) { if (String(r[0]).trim() === label) at = i + 2; });
+    if (at < 0) throw new Error('NOT_FOUND');
+    sh.getRange(at, 2).setValue(value);
+    ensureTab_(TAB.CHANGES).appendRow([Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd'), '系統', label, '設定', '改為「' + value + '」', user.email]);
+  });
+  CacheService.getScriptCache().remove('c:settings');
+}
+/* 管理頁：對照進度、待對照清單、近 30 天點擊、近 7 天失效回報 */
+function xAdmin_(snap) {
+  var rows = readXdb_(), have = {}, ok = 0, sure = 0;
+  rows.forEach(function (r) { have[r[0]] = 1; if (r[9] === '已核對') { ok++; if (r[12]) sure++; } });
+  var miss = {}, clicks = {}, bad = {}, now = Date.now();
+  (snap ? snap.index : []).forEach(function (it) { if (it.archived || (it.atc && have[it.atc]) || it.codes.some(function (c) { return have[c]; })) return; miss[it.atc || it.codes[0]] = it.name; });
+  var us = ss_().getSheetByName(TAB.USAGE);
+  if (us && us.getLastRow() >= 2) { var n = Math.min(us.getLastRow() - 1, 8000); us.getRange(us.getLastRow() - n + 1, 1, n, 6).getValues().forEach(function (r) { var m = /^x:([a-z]+):/.exec(String(r[4])); if (m && now - new Date(r[0]).getTime() < 30 * 864e5) clicks[m[1]] = (clicks[m[1]] || 0) + Number(r[5] || 0); }); }
+  var rp = ss_().getSheetByName(TAB.REPORT);
+  if (rp && rp.getLastRow() >= 2) rp.getRange(2, 1, rp.getLastRow() - 1, 8).getValues().forEach(function (r) { if (r[6] === '連結失效' && now - new Date(r[0]).getTime() < 7 * 864e5) XSRC.forEach(function (x) { if (String(r[7]).indexOf(x[1]) >= 0) bad[x[0]] = (bad[x[0]] || 0) + 1; }); });
+  return { total: rows.length, ok: ok, sure: sure, miss: Object.keys(miss).map(function (k) { return { key: k, name: miss[k] }; }).slice(0, 60), missN: Object.keys(miss).length,
+    src: XSRC.map(function (x) { return { k: x[0], name: x[1], mode: setting_('外部資料庫：' + x[1]) || '直達', clicks: clicks[x[0]] || 0, bad: bad[x[0]] || 0 }; }) };
+}
+/* 從雲端硬碟匯入：檔名以「外部資料庫對照匯入」開頭的 CSV。鍵＋名稱包含相同就更新；「藥師確認」有填的列不覆寫 */
+function importXdb() {
+  var it = DriveApp.searchFiles("title contains '外部資料庫對照匯入' and trashed = false and 'me' in owners"), inc = {}, order = [], n = 0;
+  while (it.hasNext()) {
+    var f = it.next(); if (!/\.csv$/i.test(f.getName())) continue;
+    Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, '')).forEach(function (r) { if (r.length < 12 || !r[0] || r[0] === TAB_SPEC[TAB.XDB].head[0]) return; var k = r[0] + '|' + r[1].toLowerCase(); if (!inc[k]) order.push(k); inc[k] = r; });
+  }
+  var sh = ensureTab_(TAB.XDB), v = readXdb_(), seen = {};
+  v = v.filter(function (r) { return r[0]; });
+  v.forEach(function (r) { var k = r[0] + '|' + r[1].toLowerCase(), x = inc[k]; seen[k] = 1; if (!x || r[12]) return; for (var i = 2; i < 12; i++) r[i] = x[i]; n++; });
+  /* 有「名稱包含」的列要排在同鍵的通用列之前，才會先比對到 */
+  order.forEach(function (k) { if (seen[k]) return; var x = inc[k]; v.push(x.slice(0, 12).concat(['', x[13] || ''])); n++; });
+  v.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (b[1] ? 1 : 0) - (a[1] ? 1 : 0); });
+  if (v.length) sh.getRange(2, 1, v.length, 14).setNumberFormat('@').setValues(v);
+  dropBig_('xdb');
+  return { ok: true, rows: n, total: v.length };
+}
+function menuImportXdb() { var r = importXdb(); SpreadsheetApp.getUi().alert('已匯入 ' + r.rows + ' 列，共 ' + r.total + ' 列，立即生效。'); }
 
 function oneItem_(user, id) {
   var items = loadAllItems_();
@@ -437,7 +576,7 @@ function nextCaseId_() {
 }
 
 function saveReport_(user, p) {
-  var kinds = ['立即危害', '一般疑義', '找不到藥'];
+  var kinds = ['立即危害', '一般疑義', '找不到藥', '連結失效'];
   var kind = kinds.indexOf(p.kind) >= 0 ? p.kind : '一般疑義';
   var text = maskIds_(clip_(p.text, 1000));
   if (!text) throw new Error('BAD_REPORT');
@@ -555,6 +694,7 @@ function adminTodo_() {
     reports: reports, checks: cv.checks, alerts: snap ? (snap.alerts || []) : [], miss: miss, needs: needs, coverage: cv.coverage, suspended: suspendedList_(),
     orphans: orphans, pending: pending, shortage: shortage, isNew: isNew,
     catalog: snap ? { size: snap.catalogSize || 0, only: (snap.catalog || []).length, handbookOnly: (snap.handbookOnly || []).slice(0, 200) } : null,
+    xdb: xAdmin_(snap),
     features: FEATURES.map(function (f) { return { key: f[0], name: f[1].replace('功能：', ''), note: f[2], value: featureValue_(f[1]) }; }),
     aux: snap ? { atc: snap.index.filter(function (x) { return x.atc; }).length, cn: snap.index.filter(function (x) { return x.cn && x.cn.length; }).length, lic: snap.index.filter(function (x) { return x.lic && x.lic.length; }).length, total: snap.index.length, lint: snap.index.reduce(function (a, x) { (x.lint || []).forEach(function (n, i) { a[i] += n; }); return a; }, [0, 0, 0]) } : null,
     users: userCheck_(), health: healthCheck_()
@@ -881,6 +1021,7 @@ function putBig_(key, str) {
   }
 }
 
+function dropBig_(key) { CacheService.getScriptCache().remove(key + ':n'); }
 function getBig_(key) {
   var c = CacheService.getScriptCache(), n = Number(c.get(key + ':n'));
   if (!n) return null;
@@ -909,6 +1050,7 @@ function onOpen() {
     .addItem('立即同步', 'menuSync')
     .addItem('初始化／修復（建立分頁與排程）', 'setup')
     .addItem('匯入品項輔助資料（雲端硬碟 CSV）', 'menuImportAux')
+    .addItem('匯入外部資料庫對照（雲端硬碟 CSV）', 'menuImportXdb')
     .addItem('寄出本週管理週報', 'weeklyReport')
     .addToUi();
 }
@@ -969,7 +1111,7 @@ function migrate_() {
       ['來源缺列保留天數', '14', '來源表刪列後，網頁沿用最後內容並標示「待確認」的天數，到期轉已停用'],
       ['停用後封存天數', '180', '停用滿此天數後，一般搜尋不列出；輸入舊代碼或舊連結仍可開啟'],
       ['新進品項標示天數', '30', '來源表新增的品項，網頁標示「新進品項」的天數']
-    ].concat(FEATURES.map(function (f) { return [f[1], '管理者', f[2] + '。可填：全部、管理者、關閉']; })).filter(function (r) { return !have[r[0]]; });
+    ].concat(xSettingRows_()).concat(FEATURES.map(function (f) { return [f[1], '管理者', f[2] + '。可填：全部、管理者、關閉']; })).filter(function (r) { return !have[r[0]]; });
     if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
     CacheService.getScriptCache().remove('c:settings');
   }
@@ -981,7 +1123,7 @@ function migrate_() {
 }
 
 function ensureAllTabs_() {
-  [TAB.ITEMS, TAB.USERS, TAB.PROFILE, TAB.SUSPEND, TAB.REPORT, TAB.SETTINGS, TAB.DEPTS, TAB.INTENTS, TAB.SYNCLOG, TAB.CHANGES, TAB.MISS, TAB.COLS, TAB.CATALOG, TAB.USAGE, TAB.NEED, TAB.HELP, TAB.HIRULE, TAB.AUX, TAB.LINT].forEach(ensureTab_);
+  [TAB.ITEMS, TAB.USERS, TAB.PROFILE, TAB.SUSPEND, TAB.REPORT, TAB.SETTINGS, TAB.DEPTS, TAB.INTENTS, TAB.SYNCLOG, TAB.CHANGES, TAB.MISS, TAB.COLS, TAB.CATALOG, TAB.USAGE, TAB.NEED, TAB.HELP, TAB.HIRULE, TAB.AUX, TAB.LINT, TAB.XDB, TAB.XMAP].forEach(ensureTab_);
 }
 
 
@@ -1317,6 +1459,7 @@ function syncNow(opt) {
     publish_(snap, { lastError: '', held: null, lastSync: { added: added, modified: modified, status: statusChanged, removed: removed, warn: nWarn, orphan: orphanNew } });
     step.next('寫紀錄', true);
     if (changeRows.length) { var chs = ensureTab_(TAB.CHANGES); chs.getRange(chs.getLastRow() + 1, 1, changeRows.length, 6).setValues(changeRows); }
+    dropBig_('xdb');
     step.next('撰寫檢核', true);
     try { if (Date.now() - t0 < 180000) writeLint_(index, items); } catch (e) { console.error(e); }
     step.next('清理', true);
@@ -1912,6 +2055,30 @@ TAB_SPEC[TAB.CATALOG] = { head: ['處置代碼', '名稱', '磨粉管灌提示']
 TAB_SPEC[TAB.USAGE] = { head: ['日期', '單位', '職類', '處置代碼', '欄位或動作', '次數'], widths: [100, 160, 80, 120, 120, 60] };
 TAB_SPEC[TAB.NEED] = { head: ['時間', '處置代碼', '名稱', '職類', '單位'], widths: [150, 120, 360, 80, 160] };
 TAB_SPEC[TAB.AUX] = { head: ['處置代碼', '中文商品名', '中文名來源', 'ATC', 'ATC 來源', '院內檢索碼', '許可證字號', '許可證來源', '最後匯入日', '待重核（換廠後勾選，仿單連結先隱藏）', '藥師確認（有填則匯入時不覆寫）', '備註'], widths: [110, 260, 150, 90, 170, 150, 220, 200, 100, 130, 130, 200] };
+TAB_SPEC[TAB.XDB] = { head: ['ATC 或處置代碼', '名稱包含（選填；同一 ATC 有不同成分或途徑時用）', '查詢用英文名', 'Lexidrug 編號', 'Lexidrug 標題', 'Micromedex 編號', 'Micromedex 標題', 'UpToDate 網址名稱', 'UpToDate 段落代號', '狀態（已核對／待確認／停用）', '核對方式', '核對日', '藥師確認（有填才對全院直達）', '備註'], widths: [120, 170, 200, 110, 240, 120, 220, 180, 300, 110, 220, 100, 200, 220] };
+TAB_SPEC[TAB.XMAP] = { head: ['本站欄位代號', '顯示名稱', '適用（全部／注射／口服）', 'Lexidrug 段落', 'Micromedex 段落（主題/子題）', 'Micromedex 搜尋字', 'UpToDate 代號鍵', 'UpToDate 搜尋字'], widths: [120, 150, 150, 150, 330, 160, 130, 180], seed: [
+  ['ind', '適應症', '全部', 'use', 'dosingInformationSection/fdaUsesSection', 'indications', 'use', 'indications'],
+  ['dose', '成人劑量', '全部', 'doa', 'dosingInformationSection/adultDosageSection', 'adult dosing', 'adult', 'dosing'],
+  ['dose', '兒童劑量', '全部', 'dop', 'dosingInformationSection/pediatricDosageSection', 'pediatric dosing', 'peds', 'pediatric dosing'],
+  ['adj', '腎功能', '全部', 'dora', '', '', 'renal', 'kidney impairment'],
+  ['adj', '肝功能', '全部', 'doha', '', '', 'liver', 'liver impairment'],
+  ['adj', '高齡', '全部', 'doe', '', '', 'older', 'older adult'],
+  ['adj', '腎肝功能與其他調整', '全部', '', 'dosingInformationSection/dosageAdjustmentsSection', 'dose adjustments', '', ''],
+  ['ci', '禁忌', '全部', 'coi', 'cautionsSection/contraindicationsSection', 'contraindications', 'ci', 'contraindications'],
+  ['warn', '警語與注意事項', '全部', 'war', '', 'boxed warning', 'warn', 'warnings'],
+  ['ddi', '交互作用', '全部', 'dri', 'cautionsSection/drugInteractionsSection', 'drug interactions', 'ddi', 'drug interactions'],
+  ['ae', '副作用', '全部', 'adr', 'cautionsSection/adverseEffectsSection', 'adverse effects', 'ae', 'adverse reactions'],
+  ['pregtxt', '懷孕', '全部', 'pri', 'cautionsSection/pregnancyCategorySection', 'pregnancy', 'preg', 'pregnancy'],
+  ['lact', '哺乳', '全部', 'brc', 'cautionsSection/pregnancyCategorySection', 'pregnancy', 'bf', 'breastfeeding'],
+  ['nurse', '靜脈給藥', '注射', 'aiv', 'administrationMonitoringSection/administrationSection', 'administration', 'admin', 'administration'],
+  ['nurse', '配製', '注射', 'str', '', '', '', ''],
+  ['nurse', '外滲', '注射', 'ves', '', '', '', ''],
+  ['nurse', '口服給藥', '口服', 'aor', 'administrationMonitoringSection/administrationSection', 'administration', 'admin', 'administration'],
+  ['nurse', '監測', '全部', 'mop', 'cautionsSection/monitoringSection', 'monitoring', '', ''],
+  ['store', '儲存', '全部', 'sts', '', '', '', ''],
+  ['compat', '針劑相容性', '注射', 'iv_compatibility', '', 'iv compatibility', '', ''],
+  ['moa', '作用機轉', '全部', 'pha', 'mechanismOfActionSection/mechanismOfActionSection', 'mechanism of action', 'moa', 'mechanism of action']
+] };
 TAB_SPEC[TAB.LINT] = { head: ['檢查日', '處置代碼', '名稱', '欄', '規則', '等級', '問題', '命中文字'], widths: [100, 130, 320, 170, 60, 60, 200, 380] };
 TAB_SPEC[TAB.HIRULE] = { head: ['處置代碼', '名稱', '裁定（Y／N／待確認）', '依據', '裁定者', '裁定日', '備註'], widths: [110, 320, 110, 340, 120, 100, 260] };
 TAB_SPEC[TAB.HELP] = { head: ['要做的事', '怎麼做', '多久生效'], widths: [180, 640, 200], seed: [
