@@ -1150,7 +1150,7 @@ function syncNow(opt) {
     var codeOwners = {};
     rows.forEach(function (row) { if (row.id) row.codes.forEach(function (c) { (codeOwners[c] = codeOwners[c] || []).push(row.id); }); });
     var firstSeen = (prev && prev.firstSeen) || null;
-    var newFirst = {}, sameIds = {};
+    var newFirst = {}, sameIds = {}, newDays = Number(setting_('新進品項標示天數')) || 30; /* 設定只讀一次；放在迴圈內會變成每品項一次遠端呼叫 */
     var items = {}, index = [];
     rows.forEach(function (row, i) {
       if (!row.id) return;
@@ -1165,7 +1165,7 @@ function syncNow(opt) {
       (aliasWarn[i] || []).forEach(function (ar) { warn.push({ c: 'C11', m: '別名列「' + (ar.f.name || ar.codes.join('、')) + '」已有內容，仍合併在本頁（其內容未顯示）；要分開請到管理頁', key: ar.key }); });
       var it = buildIndex_(row, aliases, m, warn, hi);
       newFirst[row.id] = (firstSeen && firstSeen[row.id]) || (firstSeen ? today : '2000-01-01');
-      it.isNew = daysBetween_(newFirst[row.id], today) < (Number(setting_('新進品項標示天數')) || 30);
+      it.isNew = daysBetween_(newFirst[row.id], today) < newDays;
       index.push(it);
       items[row.id] = { id: row.id, codes: row.codes, name: it.name, f: row.f, x: row.x };
       /* 文字與上一版相同就沿用雜湊值；雜湊是遠端服務呼叫，全部重算是同步逾時的主因 */
@@ -1290,7 +1290,7 @@ function refreshStatus_() {
     var snap = readSnapshot_(), today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
     var alerts = [], rows = snap.index.map(function (it) { return { id: it.id, codes: it.codes, f: { name: it.name } }; });
     var mg = readMgmt_(rows, snap.codeState || codeStateFromIndex_(snap.index), alerts), cs = codeStates_(mg, today, alerts);
-    var hiRules = readHiRules_(), removedOk = jsonProp_('REMOVED_OK', []), changeRows = [], n = 0;
+    var hiRules = readHiRules_(), removedOk = jsonProp_('REMOVED_OK', []), changeRows = [], n = 0, archDays = Number(setting_('停用後封存天數')) || 180;
     snap.index.forEach(function (it) {
       var before = statusText_(it);
       if (it.orphan && removedOk.indexOf(it.id) >= 0) { it.status = '已停用'; it.stopDate = it.stopDate || today; it.orphanDone = true; }
@@ -1300,7 +1300,7 @@ function refreshStatus_() {
         it.replaces = m.replaces || ''; it.swapOk = !!m.swapOk; it.codeStatus = m.codeStatus;
       }
       var hi = hiOf_(snap.items[it.id].f, it.codes, hiRules); it.hi = hi.v; it.hiNote = hi.note;
-      it.archived = it.status === '已停用' && !!it.stopDate && daysBetween_(it.stopDate, today) >= (Number(setting_('停用後封存天數')) || 180);
+      it.archived = it.status === '已停用' && !!it.stopDate && daysBetween_(it.stopDate, today) >= archDays;
       var mh = statusHash_(it), h = snap.hashes && snap.hashes[it.id];
       if (h && h.m !== mh) { n++; h.m = mh; it.updated = today; if (snap.updated) snap.updated[it.id] = today; changeRows.push([today, it.codes.join('、'), it.name, '狀態', before + ' → ' + statusText_(it), whoOf_(mg, it.codes)]); }
     });
