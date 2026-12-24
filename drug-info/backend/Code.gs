@@ -1,6 +1,6 @@
 /**
  * 院內藥物資訊查詢系統｜後端（Apps Script，綁定「藥品治療手冊_控制台」）
- * 版本：1.4.1
+ * 版本：1.5.0
  *
  * 原則
  * - 主表（工作表1，IMPORTRANGE 自來源表「新手冊」）為唯一內容來源；本程式不改寫任何主表文字。
@@ -10,7 +10,7 @@
  * - 「暫停顯示」分頁勾選後，伺服器端即不回傳該品項或該資訊區。
  */
 
-var APP_VERSION = '1.4.1';
+var APP_VERSION = '1.5.0';
 var SYNC_BUDGET_MS = 240000; /* 同步時間預算；Apps Script 單次上限 360 秒 */
 
 var TAB = {
@@ -319,7 +319,7 @@ function setFeature_(user, p) {
 
 /* ---------- 同類比較（v1.4）：群組與項目預設；藥品內容不另存 ---------- */
 var CMP_TYPES = ['可替換', '同適應症', '同類'];
-var CMP_KEYS = ['適應症', '用法用量', '最大劑量', '兒童劑量', '高齡', '肥胖', '腎功能', '肝功能', '禁忌', '禁忌併用', '警語', '副作用', '懷孕', '哺乳', '健保規定', '醫療提示', '醫護用藥須知', '圍術期', '監測', '磨粉與管灌', '儲存', '相容性', '類似產品', '作用', '成分'];
+var CMP_KEYS = ['適應症', '用法用量', '最大劑量', '兒童劑量', '高齡', '肥胖', '腎功能', '肝功能', '禁忌', '禁忌併用', '警語', '副作用', '懷孕', '哺乳', '健保規定', '醫療提示', '醫護用藥須知', '圍術期', '監測', '停藥', '疾病慎用', 'D級交互作用', '駕駛', '跌倒', '過敏', '危害藥品', '外滲', '檢驗干擾', '生病日', '給藥', '過量', '管制藥品', '易混淆', '磨粉與管灌', '儲存', '相容性', '類似產品', '作用', '成分'];
 /* 類似產品欄的代碼：括號內外都讀；括號外的純英文字須緊接括號或頓號、句號，避免把縮寫當代碼 */
 var simTokens_ = function (t) {
   var out = [], re = /[.0-9A-Za-z][0-9A-Za-z.+\-]*/g, m, depth = 0, pos = 0, i;
@@ -335,24 +335,29 @@ var simTokens_ = function (t) {
 };
 function splitMembers_(s) { return uniq_(String(s || '').split(/[、,，;；\s]+/).map(function (x) { return x.trim(); }).filter(String)).slice(0, 40); }
 function safeCell_(s) { s = String(s === null || s === undefined ? '' : s).trim(); return /^[=+@-]/.test(s) ? ' ' + s : s; }
+function ckName_(k) { return CMP_KEYS.indexOf(k) >= 0 || /^標籤[：:].{1,12}$/.test(k); }
 function cmpGroupRows_() {
   var sh = ss_().getSheetByName(TAB.CGROUP);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 8).getDisplayValues().map(function (r, i) { return { row: i + 2, name: String(r[0]).trim(), members: splitMembers_(r[1]), type: CMP_TYPES.indexOf(String(r[2]).trim()) >= 0 ? String(r[2]).trim() : '同類', note: String(r[3]).trim(), status: String(r[4]).trim() === '停用' ? '停用' : '啟用', by: String(r[5]).trim(), day: String(r[6]).trim() }; }).filter(function (g) { return g.name; });
+  var cd = colOf_(sh, '主要科別');
+  return sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(8, sh.getLastColumn())).getDisplayValues().map(function (r, i) { return { row: i + 2, depts: cd >= 0 ? splitDepts_(r[cd]) : [], name: String(r[0]).trim(), members: splitMembers_(r[1]), type: CMP_TYPES.indexOf(String(r[2]).trim()) >= 0 ? String(r[2]).trim() : '同類', note: String(r[3]).trim(), status: String(r[4]).trim() === '停用' ? '停用' : '啟用', by: String(r[5]).trim(), day: String(r[6]).trim() }; }).filter(function (g) { return g.name; });
 }
+function splitDepts_(s) { return String(s || '').split(/[、,，;；\n]+/).map(function (x) { return x.trim(); }).filter(String); }
 function cmpPresetRows_() {
   var sh = ss_().getSheetByName(TAB.CKEYS);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 5).getDisplayValues().map(function (r) {
+  var cd = colOf_(sh, '適用科別');
+  return sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(5, sh.getLastColumn())).getDisplayValues().map(function (r) {
     var keys = String(r[2]).split(/[、,，\s]+/).map(function (x) { return x.trim(); }).filter(String);
-    return { name: String(r[0]).trim(), role: String(r[1]).trim() || '全部', keys: keys.filter(function (k) { return CMP_KEYS.indexOf(k) >= 0; }), bad: keys.filter(function (k) { return CMP_KEYS.indexOf(k) < 0; }), order: Number(r[3]) || 99, on: /^(true|是|y|v|✓)$/i.test(String(r[4]).trim()) };
+    return { name: String(r[0]).trim(), role: String(r[1]).trim() || '全部', depts: cd >= 0 ? splitDepts_(r[cd]) : [], keys: keys.filter(ckName_), bad: keys.filter(function (k) { return !ckName_(k); }), order: Number(r[3]) || 99, on: /^(true|是|y|v|✓)$/i.test(String(r[4]).trim()) };
   }).filter(function (p) { return p.name; }).sort(function (a, b) { return a.order - b.order; });
 }
 function cmpConfig_() {
-  return cached_('cmpcfg', 300, function () {
+  return cached_('cmpcfg15', 300, function () {
     return {
-      groups: cmpGroupRows_().filter(function (g) { return g.status === '啟用' && g.members.length; }).map(function (g) { return { name: clip_(g.name, 40), members: g.members, type: g.type, note: clip_(g.note, 800) }; }),
-      presets: cmpPresetRows_().filter(function (p) { return p.on && p.keys.length; }).map(function (p) { return { name: clip_(p.name, 20), role: p.role, keys: p.keys }; })
+      groups: cmpGroupRows_().filter(function (g) { return g.status === '啟用' && g.members.length; }).map(function (g) { return { name: clip_(g.name, 40), members: g.members, type: g.type, note: clip_(g.note, 800), depts: g.depts }; }),
+      presets: cmpPresetRows_().filter(function (p) { return p.on && p.keys.length; }).map(function (p) { return { name: clip_(p.name, 20), role: p.role, keys: p.keys, depts: p.depts }; }),
+      mixed: (function () { var t = atcSets_()['不主動列出']; return t === undefined ? null : parseRange_(t, {}).atc; })()
     };
   });
 }
@@ -377,7 +382,7 @@ function adminCmp_(user, p) {
       ensureTab_(TAB.CGROUP).appendRow([safeCell_(name), members.map(safeCell_).join('、'), type, safeCell_(note), '啟用', user.email, day, '']);
       ensureTab_(TAB.CHANGES).appendRow([day, '系統', '比較群組', '設定', '新增「' + name + '」（' + type + '）', user.email]);
     });
-    CacheService.getScriptCache().remove('c:cmpcfg');
+    CacheService.getScriptCache().remove('c:cmpcfg15');
     return { ok: true, message: '已新增比較群組「' + name + '」' };
   }
   if (p.op === 'status') {
@@ -389,7 +394,7 @@ function adminCmp_(user, p) {
       ss_().getSheetByName(TAB.CGROUP).getRange(g.row, 5).setValue(v);
       ensureTab_(TAB.CHANGES).appendRow([day, '系統', '比較群組', '設定', '「' + g.name + '」改為' + v, user.email]);
     });
-    CacheService.getScriptCache().remove('c:cmpcfg');
+    CacheService.getScriptCache().remove('c:cmpcfg15');
     return { ok: true, message: '比較群組已' + v };
   }
   throw new Error('BAD_GROUP');
@@ -399,7 +404,7 @@ function cmpAdmin_(snap) {
   var index = snap ? snap.index : [], byCode = {};
   index.forEach(function (it) { it.codes.forEach(function (c) { if (!byCode[c] || it.codes.length === 1) byCode[c] = it; }); });
   var groups = cmpGroupRows_().map(function (g) { var h = cmpMemberHits_(g.members, index); return { name: g.name, type: g.type, status: g.status, n: h.n, unknown: h.unknown, hasNote: !!g.note, by: g.by, day: g.day }; });
-  var presets = cmpPresetRows_().map(function (p) { return { name: p.name, role: p.role, n: p.keys.length, bad: p.bad, on: p.on }; });
+  var presets = cmpPresetRows_().map(function (p) { return { name: p.name, role: p.role, n: p.keys.length, bad: p.bad, depts: p.depts, on: p.on }; });
   var items = {}, keys = {}, pairs = {}, total = 0, now = Date.now();
   var us = ss_().getSheetByName(TAB.USAGE);
   if (us && us.getLastRow() >= 2) {
@@ -415,8 +420,9 @@ function cmpAdmin_(snap) {
   }
   var top = function (o, m) { return Object.keys(o).map(function (k) { return { k: k, n: o[k] }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, m); };
   var withItem = function (x) { var it = byCode[x.k]; return { code: x.k, n: x.n, id: it ? it.id : '', name: it ? it.name : '', noSim: !!it && it.have.indexOf('similar') < 0 }; };
-  var all = top(items, 400).map(withItem);
-  return { groups: groups, presets: presets, keyNames: CMP_KEYS, types: CMP_TYPES, total: total, top: all.slice(0, 15), write: all.filter(function (x) { return x.noSim; }).slice(0, 30), keys: top(keys, 12), pairs: top(pairs, 12),
+  var all = top(items, 400).map(withItem), used = {};
+  all.forEach(function (x) { if (x.id) used[x.id] = (used[x.id] || 0) + x.n; });
+  return { groups: groups, presets: presets, keyNames: CMP_KEYS, types: CMP_TYPES, used: used, total: total, top: all.slice(0, 15), write: all.filter(function (x) { return x.noSim; }).slice(0, 30), keys: top(keys, 12), pairs: top(pairs, 12),
     noSim: index.filter(function (it) { return !it.archived && !it.orphan && it.status !== '已停用' && it.have.indexOf('similar') < 0; }).length };
 }
 /* 撰寫檢核：類似產品欄的院內代碼。R01 代碼不在手冊（限主檔有的代碼或以「.」開頭者，避免把縮寫當代碼）、R02 指向已停用、R03 沒寫代碼 */
@@ -826,6 +832,7 @@ function adminTodo_() {
     catalog: snap ? { size: snap.catalogSize || 0, only: (snap.catalog || []).length, handbookOnly: (snap.handbookOnly || []).slice(0, 200) } : null,
     xdb: xAdmin_(snap),
     cmp: cmpAdmin_(snap),
+    depts: deptCheck_(),
     features: FEATURES.map(function (f) { return { key: f[0], name: f[1].replace('功能：', ''), note: f[2], value: featureValue_(f[1]) }; }),
     aux: snap ? { atc: snap.index.filter(function (x) { return x.atc; }).length, cn: snap.index.filter(function (x) { return x.cn && x.cn.length; }).length, lic: snap.index.filter(function (x) { return x.lic && x.lic.length; }).length, total: snap.index.length, lint: snap.index.reduce(function (a, x) { (x.lint || []).forEach(function (n, i) { a[i] += n; }); return a; }, [0, 0, 0]) } : null,
     users: userCheck_(), health: healthCheck_()
@@ -1491,7 +1498,7 @@ function syncNow(opt) {
       var it = buildIndex_(row, aliases, m, warn, hi);
       newFirst[row.id] = (firstSeen && firstSeen[row.id]) || (firstSeen ? today : '2000-01-01');
       it.isNew = daysBetween_(newFirst[row.id], today) < newDays;
-      var ax = auxOf_(aux, row.codes); it.cn = ax.cn; it.atc = ax.atc; it.alt = ax.alt; it.lic = ax.lic;
+      var ax = auxOf_(aux, row.codes); it.cn = ax.cn; it.atc = ax.atc; it.alt = ax.alt; it.lic = ax.lic; it.rt = ax.rt; it.rtc = String(row.f.route || '').trim().charAt(0).toUpperCase();
       var lc = [0, 0, 0]; lint_(row.f).forEach(function (l) { lc['ABC'.indexOf(l[1])]++; }); it.lint = lc;
       index.push(it);
       items[row.id] = { id: row.id, codes: row.codes, name: it.name, f: row.f, x: row.x };
@@ -1593,6 +1600,7 @@ function syncNow(opt) {
     dropBig_('xdb');
     step.next('撰寫檢核', true);
     try { if (Date.now() - t0 < 180000) writeLint_(index, items); } catch (e) { console.error(e); }
+    try { saveDeptCounts_(index); } catch (e2) { console.error(e2); }
     step.next('清理', true);
     try { pruneSnapshots_(); adminWatch_(); } catch (e) { console.error(e); }
     var msg = (baseline ? '首次同步，建立比對基準。' : (override ? '管理者確認後發布。' : '')) + '各段秒數：' + step.text();
@@ -1652,19 +1660,21 @@ function refreshStatus_() {
 function readAux_() {
   var sh = ensureTab_(TAB.AUX), out = {};
   if (sh.getLastRow() < 2) return out;
-  sh.getRange(2, 1, sh.getLastRow() - 1, 10).getDisplayValues().forEach(function (r) {
+  var rc = colOf_(sh, '途徑');
+  sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(10, sh.getLastColumn())).getDisplayValues().forEach(function (r) {
     var c = String(r[0]).trim(); if (!c) return;
     var atc = String(r[3]).trim().toUpperCase();
-    out[c] = { cn: String(r[1]).trim(), atc: /^[A-Z]\d\d[A-Z]{2}\d\d$/.test(atc) ? atc : '', alt: String(r[5]).trim(), lic: String(r[9]).toUpperCase() === 'TRUE' ? '' : String(r[6]).trim() };
+    out[c] = { cn: String(r[1]).trim(), atc: /^[A-Z]\d\d[A-Z]{2}\d\d$/.test(atc) ? atc : '', alt: String(r[5]).trim(), lic: String(r[9]).toUpperCase() === 'TRUE' ? '' : String(r[6]).trim(), rt: rc >= 0 ? String(r[rc]).trim() : '' };
   });
   return out;
 }
 function auxOf_(aux, codes) {
-  var o = { cn: [], atc: '', alt: [], lic: [] };
+  var o = { cn: [], atc: '', alt: [], lic: [], rt: '' };
   codes.forEach(function (c) {
     var a = aux[c]; if (!a) return;
     if (a.cn && o.cn.indexOf(a.cn) < 0) o.cn.push(a.cn);
     if (a.atc && !o.atc) o.atc = a.atc;
+    if (a.rt && !o.rt) o.rt = a.rt;
     a.alt.split(/[、,\s]+/).forEach(function (x) { if (x && o.alt.indexOf(x) < 0) o.alt.push(x); });
     if (a.lic) o.lic.push([c, a.lic]);
   });
@@ -1806,9 +1816,11 @@ function markHas_(mark, re) {
 var MARK_TBD_ = /待|未定|無法確認|未經查證/;
 var MARK_COLD_ = /(^|[^A-Za-z])D([^A-Za-z]|$)|需冷藏/;
 
+var PEDS_P_ = '(neonates?|infants?|children|child|pediatrics?|paediatrics?|adolescents?|兒童|小兒|新生兒|嬰兒|嬰幼兒|青少年)';
+var PEDS_HEAD_ = new RegExp('^' + PEDS_P_ + '(\\s*(and|or|與|及|、|/|,)\\s*' + PEDS_P_ + ')*\\s*([（(【\\[<>≥≤0-9].*)?$', 'i');
 function buildIndex_(row, aliases, m, warn, hi) {
   var have = Object.keys(row.f).filter(function (k) { return k !== 'name'; });
-  var tags = uniq_((String(row.f.nurse || '').match(/【[^】]{1,12}】/g) || []).map(function (t) { return t.replace(/[【】]/g, ''); }));
+  var tags = uniq_((String(row.f.nurse || '').match(/(^|\n)[ \t　]*【[^】\n]{1,24}】/g) || []).map(function (t) { return t.replace(/[\s　【】]/g, ''); }));
   var segs = uniq_([].concat(segHeads_(row.f.dose), segHeads_(row.f.adj)));
   var mark = String(row.f.mark || '');
   var flags = {
@@ -1824,6 +1836,7 @@ function buildIndex_(row, aliases, m, warn, hi) {
     renal: segHas_(row.f.adj, /腎功能|CrCl|eGFR|透析/),
     peds: /Child|Pediatric|Infant|Neonat|Adolescent|兒童|小兒|新生兒/i.test(String(row.f.dose || '') + String(row.f.adj || '')),
     older: /Older adult|Elderly|Geriatric|高齡/i.test(String(row.f.dose || '') + String(row.f.nurse || '') + String(row.f.adj || '')),
+    pedsDose: String(row.f.dose || '').split('\n').some(function (ln) { var m = ln.match(/^([^\s•·\-–—*　\d（(【][^：:\n]{0,39})[：:]/); return !!m && PEDS_HEAD_.test(m[1].trim()); }),
     nhi: !!row.f.nhi
   };
   return {
@@ -2139,14 +2152,87 @@ function suspendedList_() {
 }
 
 /* ---------- 科別、場域、意圖詞 ---------- */
+/* 選填欄位以標題文字尋找，團隊沒有加欄時照舊運作 */
+function colOf_(sh, start) {
+  var h = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
+  for (var i = 0; i < h.length; i++) if (String(h[i]).trim().indexOf(start) === 0) return i;
+  return -1;
+}
+var RANGE_CONDS_ = ['兒童劑量', '高齡'];
+/* 選填分頁「ATC 共用組」：組名、範圍。組名「不主動列出」＝比較時不自動列為同類的 ATC 5 碼 */
+function atcSets_() {
+  var sh = ss_().getSheetByName('ATC 共用組'), out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 2).getDisplayValues().forEach(function (r) { var k = String(r[0]).trim(); if (k) out[k] = String(r[1]); });
+  return out;
+}
+/* 範圍寫法：前綴 1–7 碼；「－M03A」排除；「@組名」引用共用組；「條件：兒童劑量」 */
+function parseRange_(text, sets, depth) {
+  var o = { atc: [], ex: [], cond: [], bad: [] };
+  var add = function (arr, x) { if (arr.indexOf(x) < 0) arr.push(x); };
+  String(text || '').replace(/(條件|沿用)\s*[：:]\s*/g, '$1：').split(/[、,，;；\s]+/).filter(String).forEach(function (t) {
+    var m;
+    if ((m = /^條件：(.+)$/.exec(t))) { if (RANGE_CONDS_.indexOf(m[1]) >= 0) add(o.cond, m[1]); else o.bad.push(t); return; }
+    if (/^沿用：/.test(t)) return;
+    if ((m = /^[@＠](.+)$/.exec(t))) {
+      if ((depth || 0) > 2 || sets[m[1]] === undefined) { o.bad.push(t); return; }
+      var g = parseRange_(sets[m[1]], sets, (depth || 0) + 1);
+      ['atc', 'ex', 'cond', 'bad'].forEach(function (k) { g[k].forEach(function (x) { add(o[k], x); }); });
+      return;
+    }
+    var neg = /^[－\-−–]/.test(t), p = t.replace(/^[－\-−–]/, '').toUpperCase();
+    if (!/^[A-Z](\d(\d([A-Z]([A-Z](\d\d?)?)?)?)?)?$/.test(p)) { o.bad.push(t); return; }
+    add(neg ? o.ex : o.atc, p);
+  });
+  return o;
+}
 function deptConfig_() {
-  return cached_('depts', 300, function () {
+  return cached_('depts15', 300, function () {
     var sh = ss_().getSheetByName(TAB.DEPTS);
     if (!sh || sh.getLastRow() < 2) return [];
-    return sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().filter(function (r) { return String(r[1]).trim(); }).map(function (r) {
-      return { type: String(r[0]).trim(), name: String(r[1]).trim(), group: String(r[2]).trim(), lenses: String(r[3]).split(/[、,，\s]+/).filter(String), first: String(r[4]).trim(), kw: String(r[5]).split(/[、,，]/).map(function (s) { return s.trim(); }).filter(String), atc: String(r[7] || '').toUpperCase().split(/[、,，\s]+/).filter(function (x) { return /^[A-Z](\d\d([A-Z]([A-Z](\d\d)?)?)?)?$/.test(x); }), pin: String(r[6] || '').split(/[、,，\s]+/).map(function (s) { return s.trim(); }).filter(String).slice(0, 15) };
+    var w = Math.max(8, sh.getLastColumn()), cv = colOf_(sh, '沿用科別'), cs = colOf_(sh, '範圍狀態'), sets = atcSets_();
+    var list = sh.getRange(2, 1, sh.getLastRow() - 1, w).getDisplayValues().filter(function (r) { return String(r[1]).trim(); }).map(function (r) {
+      var rg = parseRange_(r[7], sets), via = cv >= 0 ? String(r[cv]).trim() : '', m = /沿用\s*[：:]\s*([^、,，;；\s]+)/.exec(String(r[7]));
+      return { type: String(r[0]).trim(), name: String(r[1]).trim(), group: String(r[2]).trim(), lenses: String(r[3]).split(/[、,，\s]+/).filter(String), first: String(r[4]).trim(),
+        kw: String(r[5]).split(/[、,，]/).map(function (s) { return s.trim(); }).filter(String), atc: rg.atc, ex: rg.ex, cond: rg.cond, bad: rg.bad, via: via || (m ? m[1] : ''), state: cs >= 0 ? String(r[cs]).trim() : '',
+        pin: String(r[6] || '').split(/[、,，\s]+/).map(function (s) { return s.trim(); }).filter(String).slice(0, 30) };
     });
+    list.forEach(function (d) {
+      if (!d.via) return;
+      var o = list.filter(function (x) { return x.name === d.via; })[0];
+      if (!o || o === d || o.via) { d.bad.push('沿用：' + d.via); d.via = ''; return; }
+      d.kw = o.kw; d.atc = o.atc; d.ex = o.ex; d.cond = o.cond; if (!d.pin.length) d.pin = o.pin;
+    });
+    return list;
   });
+}
+/* 科別比對：與前端 deptMatch 同規則 */
+function kwHit_(k, hay) {
+  if (/[\u4e00-\u9fff]/.test(k)) return hay.indexOf(k.toLowerCase()) >= 0;
+  return new RegExp('(^|[^a-z0-9])' + k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(e?s)?($|[^a-z0-9])').test(hay);
+}
+function hasRange_(d) { return !!((d.atc && d.atc.length) || (d.cond && d.cond.length)); }
+function condHit_(c, it) { return c === '兒童劑量' ? !!it.flags.pedsDose : c === '高齡' ? !!it.flags.older : false; }
+function deptMatch_(d, it) {
+  if (hasRange_(d)) {
+    if (!it.atc || d.ex.some(function (p) { return it.atc.indexOf(p) === 0; })) return false;
+    return d.atc.some(function (p) { return it.atc.indexOf(p) === 0; }) || d.cond.some(function (c) { return condHit_(c, it); });
+  }
+  if (!d.kw.length) return false;
+  if (d.kw.indexOf('全部') >= 0) return true;
+  var hay = (it.moa + ' ' + it.name).toLowerCase();
+  return d.kw.some(function (k) { return kwHit_(k, hay); });
+}
+/* 每次同步記下各科項數，供管理頁顯示增減；只存數字 */
+function saveDeptCounts_(index) {
+  CacheService.getScriptCache().remove('c:depts15');
+  var live = index.filter(function (it) { return it.status !== '已停用' && !it.archived; }), old = jsonProp_('DEPT_N', {}), cur = {};
+  deptConfig_().forEach(function (d) { cur[d.name] = live.filter(function (it) { return deptMatch_(d, it); }).length; });
+  setJsonProp_('DEPT_N', { cur: cur, prev: old.cur || {} });
+}
+function deptCheck_() {
+  var n = jsonProp_('DEPT_N', {});
+  return deptConfig_().map(function (d) { return { name: d.name, bad: d.bad, cur: (n.cur || {})[d.name], prev: (n.prev || {})[d.name] }; });
 }
 
 function intentConfig_() {
