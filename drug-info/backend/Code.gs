@@ -1,6 +1,6 @@
 /**
  * 院內藥物資訊查詢系統｜後端（Apps Script，綁定「藥品治療手冊_控制台」）
- * 版本：1.5.0
+ * 版本：2.0.0
  *
  * 原則
  * - 主表（工作表1，IMPORTRANGE 自來源表「新手冊」）為唯一內容來源；本程式不改寫任何主表文字。
@@ -10,7 +10,7 @@
  * - 「暫停顯示」分頁勾選後，伺服器端即不回傳該品項或該資訊區。
  */
 
-var APP_VERSION = '1.5.0';
+var APP_VERSION = '2.0.0';
 var SYNC_BUDGET_MS = 240000; /* 同步時間預算；Apps Script 單次上限 360 秒 */
 
 var TAB = {
@@ -119,6 +119,7 @@ function doPost(e) {
       case 'lookup': return json_(lookup_(p));
       case 'need': return json_(saveNeed_(user, p));
       case 'track': return json_(track_(user, p));
+      case 'unit_report': return json_(unitReport_(user, p));
       case 'prefs': return json_(savePrefs_(user, p));
       case 'my_reports': return json_(myReports_(user));
       case 'checks': requirePharm_(user); return json_(checksView_());
@@ -295,9 +296,22 @@ var FEATURES = [
   ['dept', '功能：科別 ATC 清單', '科別頁依 ATC 範圍分群；待各科代表確認範圍'],
   ['lint', '功能：寫法提醒', '藥師在藥品頁看到本頁的寫法問題'],
   ['xdb', '功能：外部資料庫連結', '每段旁的 ⓘ，直接開 Lexidrug、Micromedex、UpToDate 的對應段落'],
-  ['cmp', '功能：同類比較', '勾選同類或類似產品欄列出的品項，並列比較試算表原文']
+  ['cmp', '功能：同類比較', '勾選同類或類似產品欄列出的品項，並列比較試算表原文'],
+  /* 以下 2.0：第四個值是預設狀態；〈設定〉分頁沒有該列時，狀態存在指令碼屬性，不寫試算表 */
+  ['ask', '功能：答案卡與指令列', '搜尋直接顯示段落原文；快速查詢視窗；院內代碼預覽', '管理者'],
+  ['read', '功能：三種視圖與多藥同看', '藥品頁處方／調劑／給藥視圖、段落地圖；一次看多個藥的同一主題', '管理者'],
+  ['map', '功能：藥品地圖與單位月報', '全院品項依 ATC 呈現；單位近 30 日查詢彙總', '管理者'],
+  ['learn', '功能：複習與學習路徑', '回想卡與標記題；紀錄只存在個人裝置', '管理者'],
+  ['cloze', '功能：辨識題（試用）', '遮去藥名的原文，選出是哪個藥；試用期建議只開放管理者', '管理者']
 ];
-function featureValue_(label) { var v = setting_(label); return ['全部', '管理者', '關閉'].indexOf(v) >= 0 ? v : '關閉'; }
+function featureValue_(label) {
+  var ok = ['全部', '管理者', '關閉'], v = setting_(label);
+  if (ok.indexOf(v) >= 0) return v;
+  var f = FEATURES.filter(function (x) { return x[1] === label; })[0];
+  if (!f || !f[3]) return '關閉';
+  v = jsonProp_('FEAT', {})[f[0]];
+  return ok.indexOf(v) >= 0 ? v : f[3];
+}
 function featuresFor_(user) {
   var o = {};
   FEATURES.forEach(function (f) { var v = featureValue_(f[1]); o[f[0]] = v === '全部' || (v === '管理者' && user.isAdmin); });
@@ -309,8 +323,8 @@ function setFeature_(user, p) {
   withLock_(function () {
     var sh = ss_().getSheetByName(TAB.SETTINGS), v = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues(), at = -1;
     v.forEach(function (r, i) { if (String(r[0]).trim() === f[1]) at = i + 2; });
-    if (at < 0) throw new Error('NOT_FOUND');
-    sh.getRange(at, 2).setValue(p.value);
+    if (at < 0) { if (!f[3]) throw new Error('NOT_FOUND'); var fp = jsonProp_('FEAT', {}); fp[f[0]] = p.value; setJsonProp_('FEAT', fp); }
+    else sh.getRange(at, 2).setValue(p.value);
     ensureTab_(TAB.CHANGES).appendRow([Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd'), '系統', f[1], '設定', '改為「' + p.value + '」', user.email]);
   });
   CacheService.getScriptCache().remove('c:settings');
@@ -704,6 +718,51 @@ function track_(user, p) {
   return { ok: true };
 }
 
+/* ---------- 單位月報：近 30 日彙總，不含個人；查詢未滿 30 次不顯示 ---------- */
+function usageRows_(days) {
+  var sh = ss_().getSheetByName(TAB.USAGE);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var n = Math.min(sh.getLastRow() - 1, 20000), cut = Utilities.formatDate(new Date(Date.now() - days * 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
+  return sh.getRange(sh.getLastRow() - n + 1, 1, n, 6).getDisplayValues().filter(function (r) { return r[0] >= cut; });
+}
+function unitReport_(user, p) {
+  var f = featuresFor_(user); if (!f.map) throw new Error('BAD_FEATURE');
+  var prof = profileOf_(user.email) || {}, unit = user.isAdmin && p.unit ? clip_(p.unit, 30) : clip_(prof.unit || '', 30);
+  if (!unit) return { ok: true, unit: '', few: true, total: 0 };
+  return cached_('ur:' + sha_(unit).slice(0, 12), 600, function () {
+    var item = {}, cmp = {}, keys = {}, nil = {}, total = 0;
+    var add = function (o, k, n) { o[k] = (o[k] || 0) + n; };
+    usageRows_(30).forEach(function (r) {
+      if (r[1] !== unit || !r[3]) return;
+      var n = Number(r[5]) || 1, k = r[4], m;
+      if (k === 'cmp') return add(cmp, r[3], n);
+      if ((m = /^(ck|nil):(.+)$/.exec(k))) return add(m[1] === 'ck' ? keys : nil, m[2], n);
+      if (/^(cw|x|copy):|^cmp/.test(k)) return;
+      add(item, r[3], n); total += n;
+    });
+    var top = function (o, m) { return Object.keys(o).map(function (k) { return { k: k, n: o[k] }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, m); };
+    if (total < 30) return { ok: true, unit: unit, few: true, total: total };
+    return { ok: true, unit: unit, few: false, total: total, items: top(item, 10), cmp: top(cmp, 6), keys: top(keys, 8), nil: top(nil, 8) };
+  });
+}
+/* 管理頁：載入與互動時間的第 75 百分位（以區間上限計）、新功能使用次數 */
+function perfAdmin_() {
+  var pf = {}, ui = {};
+  usageRows_(30).forEach(function (r) {
+    if (r[3]) return;
+    var m = /^pf:([a-z]+):(\d+)$/.exec(r[4]), n = Number(r[5]) || 1;
+    if (m) { pf[m[1]] = pf[m[1]] || {}; pf[m[1]][m[2]] = (pf[m[1]][m[2]] || 0) + n; }
+    else if ((m = /^ui:(.+)$/.exec(r[4]))) ui[m[1]] = (ui[m[1]] || 0) + n;
+  });
+  var out = {};
+  Object.keys(pf).forEach(function (k) {
+    var b = Object.keys(pf[k]).map(Number).sort(function (a, c) { return a - c; }), tot = b.reduce(function (a, x) { return a + pf[k][x]; }, 0), acc = 0, p75 = 0;
+    for (var i = 0; i < b.length; i++) { acc += pf[k][b[i]]; if (acc >= tot * 0.75) { p75 = b[i]; break; } }
+    out[k] = { n: tot, p75: p75 };
+  });
+  return { pf: out, ui: ui };
+}
+
 function nextCaseId_() {
   var p = PropertiesService.getScriptProperties();
   var n = Number(p.getProperty('CASE_SEQ') || 0) + 1;
@@ -833,6 +892,7 @@ function adminTodo_() {
     xdb: xAdmin_(snap),
     cmp: cmpAdmin_(snap),
     depts: deptCheck_(),
+    perf: perfAdmin_(),
     features: FEATURES.map(function (f) { return { key: f[0], name: f[1].replace('功能：', ''), note: f[2], value: featureValue_(f[1]) }; }),
     aux: snap ? { atc: snap.index.filter(function (x) { return x.atc; }).length, cn: snap.index.filter(function (x) { return x.cn && x.cn.length; }).length, lic: snap.index.filter(function (x) { return x.lic && x.lic.length; }).length, total: snap.index.length, lint: snap.index.reduce(function (a, x) { (x.lint || []).forEach(function (n, i) { a[i] += n; }); return a; }, [0, 0, 0]) } : null,
     users: userCheck_(), health: healthCheck_()
@@ -1047,7 +1107,7 @@ function weeklyReport() {
   var cut = Utilities.formatDate(new Date(Date.now() - 7 * 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
   if (chs && chs.getLastRow() >= 2) chs.getRange(Math.max(2, chs.getLastRow() - 2000), 1, Math.min(chs.getLastRow() - 1, 2000), 4).getDisplayValues().forEach(function (r) { if (r[0] >= cut && wk[r[3]] !== undefined) wk[r[3]]++; });
   var us = ss_().getSheetByName(TAB.USAGE), views = 0, units = {};
-  if (us && us.getLastRow() >= 2) us.getRange(Math.max(2, us.getLastRow() - 20000), 1, Math.min(us.getLastRow() - 1, 20000), 6).getDisplayValues().forEach(function (r) { if (r[0] >= cut) { views += Number(r[5]) || 1; units[r[1]] = 1; } });
+  if (us && us.getLastRow() >= 2) us.getRange(Math.max(2, us.getLastRow() - 20000), 1, Math.min(us.getLastRow() - 1, 20000), 6).getDisplayValues().forEach(function (r) { if (r[0] >= cut && r[3]) { views += Number(r[5]) || 1; units[r[1]] = 1; } });
   var todo = [];
   if (t.held) todo.push('同步未發布：' + t.held.msg);
   t.health.filter(function (h) { return !h.ok; }).forEach(function (h) { todo.push('系統：' + h.item + '（' + h.detail + '）— ' + h.fix); });
@@ -1249,7 +1309,7 @@ function migrate_() {
       ['來源缺列保留天數', '14', '來源表刪列後，網頁沿用最後內容並標示「待確認」的天數，到期轉已停用'],
       ['停用後封存天數', '180', '停用滿此天數後，一般搜尋不列出；輸入舊代碼或舊連結仍可開啟'],
       ['新進品項標示天數', '30', '來源表新增的品項，網頁標示「新進品項」的天數']
-    ].concat(xSettingRows_()).concat(FEATURES.map(function (f) { return [f[1], '管理者', f[2] + '。可填：全部、管理者、關閉']; })).filter(function (r) { return !have[r[0]]; });
+    ].concat(xSettingRows_()).concat(FEATURES.filter(function (f) { return !f[3]; }).map(function (f) { return [f[1], '管理者', f[2] + '。可填：全部、管理者、關閉']; })).filter(function (r) { return !have[r[0]]; });
     if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
     CacheService.getScriptCache().remove('c:settings');
   }
@@ -2050,7 +2110,7 @@ function unitTop_(codeOwners) {
   var cut = Utilities.formatDate(new Date(Date.now() - 90 * 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
   var agg = {}, tot = {};
   sh.getRange(start, 1, sh.getLastRow() - start + 1, 6).getDisplayValues().forEach(function (r) {
-    if (r[0] < cut || !r[1] || !r[3]) return;
+    if (r[0] < cut || !r[1] || !r[3] || /^nil:/.test(r[4])) return;
     var id = (codeOwners[r[3]] || [r[3]])[0], n = Number(r[5]) || 1;
     agg[r[1]] = agg[r[1]] || {}; agg[r[1]][id] = (agg[r[1]][id] || 0) + n; tot[r[1]] = (tot[r[1]] || 0) + n;
   });
