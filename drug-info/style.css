@@ -225,3 +225,14 @@ body.hascmpbar .foot{padding-bottom:110px}
 .cktools a{min-height:44px;display:inline-flex;align-items:center}
 .cmpadm textarea{min-height:90px}
 .simraw{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:var(--bg)}
+
+/* v1.5 科別分群與比較 */
+.atcg .linkrow{margin:4px 0;align-items:center}
+.atcg .linkrow .btn.small,.cfs .btn.small,.ck.none .btn.small,#btnDeptNeed{min-height:44px}
+.cfs{margin:6px 0}
+.ck.none h2{color:var(--muted);border-bottom-color:var(--line)}
+.ck.none li{margin:6px 0;color:var(--muted)}
+.ck.none li b{color:inherit}
+.dchk{border-bottom:1px solid var(--line);padding:8px 0}
+.dchk b.bad{color:var(--danger,#b3261e)}
+.tscroll{overflow-x:auto}
