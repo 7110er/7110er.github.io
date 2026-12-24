@@ -1,4 +1,4 @@
-/* 院內藥物資訊查詢系統｜前端 1.4.0
+/* 院內藥物資訊查詢系統｜前端 1.4.1
  * 原則：前端不做授權判定，所有藥品內容經後端驗證登入與名單後才回傳；
  * 藥品內容只放在記憶體，不寫入瀏覽器儲存空間；文字照試算表原文顯示，不改寫、不翻譯、不計算。
  * 複製與列印前一律向伺服器重新取得內容，撤下或離線時不輸出。
@@ -1589,6 +1589,19 @@
   }
 
   /* 類似產品欄：一行一個標籤；括號內對得到院內現行代碼的才列為候選 */
+  /* 類似產品欄的代碼：括號內外都讀；括號外的純英文字須緊接括號或頓號、句號 */
+  var simTokens = function (t) {
+    var out = [], re = /[.0-9A-Za-z][0-9A-Za-z.+\-]*/g, m, depth = 0, pos = 0, i;
+    while ((m = re.exec(t))) {
+      for (i = pos; i < m.index; i++) { var ch = t.charAt(i); if (ch === '（' || ch === '(') depth++; else if ((ch === '）' || ch === ')') && depth > 0) depth--; }
+      pos = m.index;
+      var c = m[0].replace(/[.\-]+$/, '');
+      if (c.length < 2 || c.length > 12 || !/[A-Z]/.test(c)) continue;
+      var nx = t.charAt(m.index + m[0].length), pv = m.index ? t.charAt(m.index - 1) : '', strong = c.charAt(0) === '.' || /\d/.test(c);
+      if (depth > 0 || strong || nx === '' || /[（(、，,。；;\n）)]/.test(nx) || /[：:、]/.test(pv)) out.push(c);
+    }
+    return out;
+  };
   function simGroups(it) {
     var b = S.items[it.id], t = b && b.f ? b.f.similar : '', out = [];
     if (!t) return out;
@@ -1597,9 +1610,8 @@
       ln.split(/[；;。]/).forEach(function (cl) {
         var i = cl.search(/[：:]/), pre = i > 0 ? cl.slice(0, i).trim() : '';
         if (pre && pre.length <= 24 && !/[（(【、]/.test(pre)) lab = pre;
-        var re = /[（(]([^（）()]{1,90})[）)]/g, m, items = [];
-        while ((m = re.exec(cl))) m[1].split(/[、,，\/\s]+/).forEach(function (tk) {
-          if (!/^[.0-9A-Za-z][0-9A-Za-z.+\-]{1,11}$/.test(tk) || !/[A-Z]/.test(tk)) return;
+        var items = [];
+        simTokens(cl).forEach(function (tk) {
           var list = (S.byCode[norm(tk)] || []).filter(function (o) { return o.codes.indexOf(tk) >= 0; });
           list.sort(function (x, y) { return x.codes.length - y.codes.length; });
           if (list[0] && items.indexOf(list[0]) < 0) items.push(list[0]);
