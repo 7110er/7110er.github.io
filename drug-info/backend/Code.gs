@@ -1,6 +1,6 @@
 /**
  * 院內藥物資訊查詢系統｜後端（Apps Script，綁定「藥品治療手冊_控制台」）
- * 版本：1.4.0
+ * 版本：1.4.1
  *
  * 原則
  * - 主表（工作表1，IMPORTRANGE 自來源表「新手冊」）為唯一內容來源；本程式不改寫任何主表文字。
@@ -10,7 +10,7 @@
  * - 「暫停顯示」分頁勾選後，伺服器端即不回傳該品項或該資訊區。
  */
 
-var APP_VERSION = '1.4.0';
+var APP_VERSION = '1.4.1';
 var SYNC_BUDGET_MS = 240000; /* 同步時間預算；Apps Script 單次上限 360 秒 */
 
 var TAB = {
@@ -320,7 +320,19 @@ function setFeature_(user, p) {
 /* ---------- 同類比較（v1.4）：群組與項目預設；藥品內容不另存 ---------- */
 var CMP_TYPES = ['可替換', '同適應症', '同類'];
 var CMP_KEYS = ['適應症', '用法用量', '最大劑量', '兒童劑量', '高齡', '肥胖', '腎功能', '肝功能', '禁忌', '禁忌併用', '警語', '副作用', '懷孕', '哺乳', '健保規定', '醫療提示', '醫護用藥須知', '圍術期', '監測', '磨粉與管灌', '儲存', '相容性', '類似產品', '作用', '成分'];
-var SIM_CODE_RE_ = function () { return /[（(]([^（）()]{1,90})[）)]/g; };
+/* 類似產品欄的代碼：括號內外都讀；括號外的純英文字須緊接括號或頓號、句號，避免把縮寫當代碼 */
+var simTokens_ = function (t) {
+  var out = [], re = /[.0-9A-Za-z][0-9A-Za-z.+\-]*/g, m, depth = 0, pos = 0, i;
+  while ((m = re.exec(t))) {
+    for (i = pos; i < m.index; i++) { var ch = t.charAt(i); if (ch === '（' || ch === '(') depth++; else if ((ch === '）' || ch === ')') && depth > 0) depth--; }
+    pos = m.index;
+    var c = m[0].replace(/[.\-]+$/, '');
+    if (c.length < 2 || c.length > 12 || !/[A-Z]/.test(c)) continue;
+    var nx = t.charAt(m.index + m[0].length), pv = m.index ? t.charAt(m.index - 1) : '', strong = c.charAt(0) === '.' || /\d/.test(c);
+    if (depth > 0 || strong || nx === '' || /[（(、，,。；;\n）)]/.test(nx) || /[：:、]/.test(pv)) out.push(c);
+  }
+  return out;
+};
 function splitMembers_(s) { return uniq_(String(s || '').split(/[、,，;；\s]+/).map(function (x) { return x.trim(); }).filter(String)).slice(0, 40); }
 function safeCell_(s) { s = String(s === null || s === undefined ? '' : s).trim(); return /^[=+@-]/.test(s) ? ' ' + s : s; }
 function cmpGroupRows_() {
@@ -416,9 +428,9 @@ function simLint_(index, items) {
   index.forEach(function (it) {
     if (it.orphan || it.archived || !items[it.id]) return;
     var t = String(items[it.id].f.similar || '').trim(); if (!t) return;
-    var re = SIM_CODE_RE_(), m, hit = 0, miss = [], stop = [];
-    while ((m = re.exec(t))) m[1].split(/[、,，\/\s]+/).forEach(function (c) {
-      if (!/^[.0-9A-Za-z][0-9A-Za-z.+\-]{1,11}$/.test(c) || !/[A-Z]/.test(c)) return;
+    var hit = 0, miss = [], stop = [];
+    simTokens_(t).forEach(function (c) {
+      if (it.codes.indexOf(c) >= 0) return;
       if (codes[c]) { hit++; if (stopped[c] > 0) stop.push(c); }
       else if (cat[c] || c.charAt(0) === '.') miss.push(c);
     });
