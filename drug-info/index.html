@@ -7,15 +7,26 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>藥物資訊查詢｜桃園醫院藥劑科</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=1.5.0">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#173e74">
+<link rel="preload" href="fonts/ahn.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=2.0.0">
 </head>
 <body>
 <a class="skip" href="#main">跳到主要內容</a>
 
 <!-- 登入 -->
 <section id="login" class="login" hidden>
+  <ul class="login-index" aria-hidden="true">
+    <li class="s-dose" data-ic="dose">用法用量<span>適應症、劑量、腎肝調整、健保</span></li>
+    <li class="s-safety" data-ic="safety">用藥安全<span>禁忌、併用、警語、懷孕哺乳</span></li>
+    <li class="s-admin" data-ic="admin">給藥與調配<span>給藥、磨粉管灌、儲存、相容性</span></li>
+    <li class="s-patient" data-ic="patient">病人衛教<span>怎麼用、忘記吃、何時就醫</span></li>
+    <li class="s-info" data-ic="info">藥品資料與來源<span>作用、成分、許可證</span></li>
+    <li class="s-items" data-ic="items">院內品項<span>規格、途徑、同類</span></li>
+  </ul>
   <div class="login-card">
+    <div class="login-bands" aria-hidden="true"><i class="s-dose"></i><i class="s-safety"></i><i class="s-admin"></i><i class="s-patient"></i><i class="s-info"></i><i class="s-items"></i></div>
     <h1>藥物資訊查詢</h1>
     <p class="muted">桃園醫院藥劑科｜院內同仁專用</p>
     <div id="gsiBtn" class="gsi"></div>
@@ -28,24 +39,29 @@
 <!-- 主畫面 -->
 <div id="app" hidden>
   <header class="top">
-    <a href="#/" class="brand" aria-label="回首頁">藥物資訊查詢</a>
-    <form id="searchForm" class="search" role="search" autocomplete="off">
+    <a href="#/" class="brand" aria-label="藥物資訊查詢，回首頁"><i aria-hidden="true"><b class="s-dose"></b><b class="s-safety"></b><b class="s-admin"></b><b class="s-patient"></b><b class="s-info"></b><b class="s-items"></b></i><span>藥物資訊查詢</span></a>
+    <form id="searchForm" class="search" role="search" autocomplete="off" data-ic="search">
       <label for="q" class="sr">搜尋藥品</label>
-      <input id="q" type="search" placeholder="藥名、商品名、院內代碼；可加「腎」「儲存」「懷孕」" enterkeyhint="search" spellcheck="false">
+      <input id="q" type="search" placeholder="藥名、商品名、院內代碼；可加「腎」「儲存」「懷孕」" enterkeyhint="search" spellcheck="false"><kbd hidden>Ctrl K</kbd>
     </form>
     <nav class="topnav" aria-label="功能">
-      <button type="button" id="btnNight" class="icon" title="夜間模式" aria-pressed="false">夜</button>
-      <button type="button" id="btnMenu" class="icon" aria-haspopup="true" aria-expanded="false" title="選單">≡</button>
+      <button type="button" id="btnNight" class="icon" title="夜間模式" aria-label="夜間模式" aria-pressed="false"></button>
+      <button type="button" id="btnMenu" class="icon" aria-haspopup="true" aria-expanded="false" title="選單" aria-label="選單"></button>
     </nav>
     <div id="menu" class="menu" hidden>
-      <a href="#/fav">我的常用藥</a>
-      <a href="#/browse">依常見問題、科別或場域</a>
-      <a href="#/changes">異動公告</a>
-      <a href="#/myreports">我的回報</a>
-      <a href="#/checks" id="menuChecks" hidden>資料完整度（藥師）</a>
-      <a href="#/admin" id="menuAdmin" hidden>管理</a>
-      <button type="button" id="btnProfile">我的資料</button>
-      <button type="button" id="btnLogout">登出</button>
+      <a href="#/fav" data-ic="star">我的常用藥</a>
+      <a href="#/browse" data-ic="dept">依常見問題、科別或場域</a>
+      <a href="#/cmp" id="menuCmp" data-ic="cmp" hidden>同類比較</a>
+      <a href="#/multi" id="menuMulti" data-ic="multi" hidden>多藥同看</a>
+      <a href="#/map" id="menuMap" data-ic="map" hidden>藥品地圖</a>
+      <a href="#/learn" id="menuLearn" data-ic="learn" hidden>複習與學習路徑</a>
+      <a href="#/unit" id="menuUnit" data-ic="report" hidden>單位月報</a>
+      <a href="#/changes" data-ic="bell">異動公告</a>
+      <a href="#/myreports" data-ic="flag">我的回報</a>
+      <a href="#/checks" id="menuChecks" data-ic="list" hidden>資料完整度（藥師）</a>
+      <a href="#/admin" id="menuAdmin" data-ic="gear" hidden>管理</a>
+      <button type="button" id="btnProfile" data-ic="user">我的資料</button>
+      <button type="button" id="btnLogout" data-ic="out">登出</button>
     </div>
   </header>
   <div id="banner" class="banner" hidden></div>
@@ -68,6 +84,6 @@
 <div id="printArea"></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=1.5.0"></script>
+<script src="app.js?v=2.0.0"></script>
 </body>
 </html>

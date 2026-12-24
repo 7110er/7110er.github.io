@@ -1,4 +1,4 @@
-/* 院內藥物資訊查詢系統｜前端 1.5.0
+/* 院內藥物資訊查詢系統｜前端 2.0.0
  * 原則：前端不做授權判定，所有藥品內容經後端驗證登入與名單後才回傳；
  * 藥品內容只放在記憶體，不寫入瀏覽器儲存空間；文字照試算表原文顯示，不改寫、不翻譯、不計算。
  * 複製與列印前一律向伺服器重新取得內容，撤下或離線時不輸出。
@@ -116,6 +116,7 @@
   }
 
   function onCredential(resp) {
+    S._t0 = performance.now();
     S.shared = $('#sharedDevice').checked;
     try { sessionStorage.setItem('di_shared', S.shared ? '1' : '0'); } catch (e) {}
     $('#loginMsg').textContent = '登入中…';
@@ -127,12 +128,14 @@
   }
 
   function enter(b) {
+    S._pfDone = 0;
     applyBoot(b);
     $('#login').hidden = true; $('#app').hidden = false;
     startIdle(); startPing();
     if (!b.user.profile || !b.user.profile.role) openProfile(true);
     route();
-    loadAll();
+    if (S._t0) { pf('login', performance.now() - S._t0); S._t0 = 0; }
+    var t1 = performance.now(); loadAll().then(function () { pf('all', performance.now() - t1); });
   }
 
   function applyBoot(b) {
@@ -147,6 +150,8 @@
     S.role = (b.user.profile && b.user.profile.role) || '';
     if (!S.shared) { S.fav = (b.user.fav || []).slice(); if (!S.recent.length) S.recent = (b.user.recent || []).slice(); }
     $('#menuAdmin').hidden = !b.user.isAdmin;
+    [['menuMulti', 'read'], ['menuMap', 'map'], ['menuUnit', 'map'], ['menuLearn', 'learn'], ['menuCmp', 'cmp']].forEach(function (m) { $('#' + m[0]).hidden = !feat(m[1]); });
+    var skb = $('.search kbd'); if (skb) skb.hidden = !feat('ask');
     $('#menuChecks').hidden = !(b.user.isAdmin || S.role === '藥師');
     $('#footText').textContent = b.settings.footer || '';
     $('#verText').textContent = '資料版本 ' + b.version + '（同步於 ' + fmtTime(b.syncedAt) + '）｜系統 ' + b.appVersion + '｜' + b.user.email;
@@ -204,8 +209,8 @@
 
   function logout(msg) {
     if (S.session) post({ action: 'logout', session: S.session }).catch(function () {});
-    flushTrack();
-    S.session = null; S.items = {}; S.index = []; S.byId = {}; S.byCode = {}; S.boot = null; S.allLoaded = false; S.events = []; S.x = null; S.xLast = '';
+    pfFlush(); flushTrack();
+    S.session = null; S.items = {}; S.index = []; S.byId = {}; S.byCode = {}; S.boot = null; S.allLoaded = false; S.events = []; S.x = null; S.xLast = ''; S.multi = []; S._lrn = null; S._pfDone = 1; if (S._palClose && $('.pal')) S._palClose(); closePop(); document.body.classList.remove('home');
     if (S.shared) { S.recent = []; S.fav = []; }
     clearTimeout(S.idleTimer); clearInterval(S.pingTimer);
     try { sessionStorage.removeItem('di_sess'); sessionStorage.removeItem('di_place'); google.accounts.id.disableAutoSelect(); } catch (e) {}
@@ -424,6 +429,7 @@
     return na + nb ? 2 * inter / (na + nb) : 0;
   }
 
+  function nm(h) { return h.replace(/([^<])\/(?=[^<>]*(<|$))/g, '$1/<wbr>'); }
   function hl(text, q) {
     var t = esc(text);
     if (!q) return t;
@@ -455,7 +461,9 @@
     var parts = h.split('/');
     $('#menu').hidden = true; $('#btnMenu').setAttribute('aria-expanded', 'false');
     S._keep = keep === true;
-    drawCmpBar();
+    if (!S._keep) closePop();
+    document.body.classList.toggle('home', !parts[0] && feat('ask'));
+    drawBottom(); drawCmpBar(); if (!S._keep && parts[0] !== 's') $('#q').value = '';
     if (parts[0] === 'item' && parts[1]) return viewItem(parts[1], parts[2] || '', parts[3] || '', parts[4] || '');
     if (parts[0] === 's') return viewSearch(parts.slice(1).join('/'));
     if (parts[0] === 'lens' && parts[1]) return viewLens(parts[1], parts[2] || '');
@@ -466,7 +474,12 @@
     if (parts[0] === 'myreports') return viewMyReports();
     if (parts[0] === 'checks') return viewChecks();
     if (parts[0] === 'cmp') return viewCmp(parts[1] || '', parts[2] || '');
-    if (parts[0] === 'admin') return viewAdmin(parts[1] || '');
+    if (parts[0] === 'admin') return S.boot.user.isAdmin ? mod('admin', 'viewAdmin', [parts[1] || '']) : viewHome();
+    if (parts[0] === 'multi') return viewMulti();
+    if (parts[0] === 'map' && feat('map')) return mod('explore', 'map', [parts[1] || '']);
+    if (parts[0] === 'unit' && feat('map')) return mod('explore', 'unit', [parts.slice(1).join('/')]);
+    if (parts[0] === 'learn' && learnOn()) return mod('learn', 'view', [parts[1] || '', parts.slice(2).join('/')]);
+    if (parts[0] === 'ui' && S.boot.user.isAdmin) return mod('explore', 'kit', []);
     return viewHome();
   }
 
@@ -482,7 +495,7 @@
   function itemRow(it, q, lens, why, extra) {
     var href = '#/item/' + encodeURIComponent(it.id) + (lens ? '/' + lens.field + '/' + encodeURIComponent(lens.seg || '') : '');
     var cb = cmpBtn(it);
-    return '<li class="result' + (cb ? ' hascmp' : '') + '"><a href="' + href + '"><div class="rname">' + hl(it.name, q) + '</div><div class="rmeta">' +
+    return '<li class="result' + (cb ? ' hascmp' : '') + '"><a href="' + href + '"><div class="rname">' + nm(hl(it.name, q)) + '</div><div class="rmeta">' +
       it.codes.map(function (c) { return '<span class="code">' + hl(c, q) + '</span>'; }).join('') + (extra || '') + badges(it, true) +
       (why && why !== '名稱' && why !== '代碼' ? '<span class="muted small">符合' + esc(why) + '</span>' : '') +
       (cnText(it) ? '<span class="muted small">' + hl(cnText(it), q) + '</span>' : '') + (it.aliases.length ? '<span class="muted small">' + hl(it.aliases.join('、'), q) + '</span>' : '') + '</div></a>' + cb + '</li>';
@@ -520,7 +533,19 @@
   function drawBottom() {
     var unit = S.place || (S.boot.user.profile && S.boot.user.profile.unit) || '';
     var u = unit && deptByName(unit);
-    $('#bottomBar').innerHTML = '<a href="#/">查藥</a><a href="#/fav">常用藥</a>' + (u ? '<a href="#/dept/' + encodeURIComponent(u.name) + '">' + esc(u.name.length > 6 ? '我的單位' : u.name) + '</a>' : '<a href="#/browse">科別場域</a>') + '<a href="#/lens/T09">高警訊</a>';
+var h = decodeURIComponent(location.hash), on = function (r) { return r.test(h) ? ' class="on" aria-current="page"' : ''; }, isIt = /^#\/item\//.test(h);
+    var tb = [['#/', 'search', '查藥', /^(#\/?|)$/], u ? ['#/dept/' + encodeURIComponent(u.name), 'dept', u.name.length > 6 ? '我的單位' : u.name, /^#\/dept/] : ['#/browse', 'dept', '科別場域', /^#\/(browse|dept)/]];
+    if (feat('map')) tb.push(['#/map', 'map', '地圖', /^#\/map/]); else tb.push(['#/fav', 'star', '常用藥', /^#\/fav/]);
+    if (learnOn()) tb.push(['#/learn', 'learn', '複習' + (dueN() ? ' ' + dueN() : ''), /^#\/learn/]); else tb.push(['#/lens/T09', 'safety', '高警訊', /^#\/lens\/T09/]);
+    $('#bottomBar').innerHTML = tb.map(function (t) { return '<a href="' + t[0] + '"' + on(t[3]) + '>' + ic(t[1]) + esc(t[2]) + '</a>'; }).join('') + (isIt && feat('read') ? '<button type="button" id="btnSec">' + ic('list') + '段落</button>' : '');
+  }
+
+  /* 首頁的全院品項條：寬度為 ATC 大類的品項數 */
+  var HUE = { A: 174, B: 356, C: 338, D: 28, G: 300, H: 268, J: 136, L: 246, M: 46, N: 214, P: 92, R: 194, S: 62, V: 230 };
+  var ATC1 = { A: '消化道與代謝', B: '血液與造血', C: '心血管', D: '皮膚', G: '泌尿生殖與性荷爾蒙', H: '全身性荷爾蒙', J: '全身性抗感染', L: '抗腫瘤與免疫調節', M: '肌肉骨骼', N: '神經系統', P: '抗寄生蟲', R: '呼吸系統', S: '感覺器官', V: '其他' };
+  function atcStrip(live) {
+    var n = {}; live.forEach(function (it) { if (it.atc) n[it.atc.charAt(0)] = (n[it.atc.charAt(0)] || 0) + 1; });
+    return '<div class="strip" role="group" aria-label="依 ATC 大類">' + Object.keys(n).sort().map(function (k) { return '<a href="#/map/' + k + '" style="flex:' + n[k] + ' 1 0;--h:' + HUE[k] + '" title="' + esc(ATC1[k] + ' ' + n[k] + ' 項') + '" aria-label="' + esc(k + ' ' + ATC1[k] + '，' + n[k] + ' 項') + '"><span>' + k + '<small>' + esc(ATC1[k]) + '</small></span></a>'; }).join('') + '</div>';
   }
 
   /* ---------- 首頁 ---------- */
@@ -536,18 +561,26 @@
       return '<a class="card" href="#/lens/' + x.k + '"><h3>' + esc(L.q) + '</h3><p>' + esc(L.name) + '｜' + (x.n < 20 ? '建置中，目前 ' + x.n + ' 項' : x.n + ' 項') + '</p></a>';
     }).join('');
     var placeCard = S.place ? '<p class="muted small">本班場域：<a href="#/dept/' + encodeURIComponent(S.place) + '">' + esc(S.place) + '</a>（<a href="#" id="clrPlace">取消</a>）</p>' : '';
+var TP = [['腎', '腎功能', 'dose'], ['肝', '肝功能', 'dose'], ['懷孕', '懷孕', 'safety'], ['禁忌', '禁忌', 'safety'], ['儲存', '儲存', 'admin'], ['管灌', '磨粉與管灌', 'admin']];
+    var ask = feat('ask'), due = dueN(), mapOn = feat('map'), live = S.index.filter(isLive);
+    var fav = S.fav.map(function (c) { return (S.byCode[norm(c)] || [])[0]; }).filter(Boolean), rec = recent.map(function (id) { return S.byId[id]; }).filter(Boolean).slice(0, 8);
     setMain(
-      '<h1 class="page">查藥品</h1>' +
-      '<p class="muted">輸入藥名、商品名、成分或院內代碼。後面加上「腎」「儲存」「懷孕」「管灌」等字，會直接打開該段落，例如「xarelto 腎」。</p>' + placeCard +
+      (ask ? '<section class="hero"><h1>查藥品</h1><button type="button" class="askbox" id="askBox">' + ic('search') + '<span>藥名、商品名、成分或院內代碼</span><kbd>Ctrl K</kbd></button>' +
+        '<ul class="topics" aria-label="加在藥名後面的主題">' + TP.map(function (t) { return '<li><a class="s-' + t[2] + '" href="#" data-topic="' + t[0] + '">' + ic(t[2]) + esc(t[1]) + '</a></li>'; }).join('') + '</ul><p class="muted small">藥名後面加上主題，直接顯示該段原文，例如「xarelto 腎」。</p></section>'
+        : '<h1 class="page">查藥品</h1><p class="muted">輸入藥名、商品名、成分或院內代碼。後面加上「腎」「儲存」「懷孕」「管灌」等字，會直接打開該段落，例如「xarelto 腎」。</p>') + placeCard +
       (sus.length ? '<div class="alertbox"><h3>暫停顯示中</h3><p>' + sus.map(function (s) { return esc(s.code + (s.section && s.section !== '全部' ? '（' + s.section + '）' : '') + (s.reason ? '：' + s.reason : '')); }).join('\n') + '</p></div>' : '') +
       (stops.length ? '<div class="alertbox warn"><h3>暫時缺藥</h3><ul class="plain">' + stops.map(function (it) { return '<li><a href="#/item/' + encodeURIComponent(it.id) + '">' + esc(it.name) + '</a>' + esc((it.notice ? '：' + it.notice : '') + (it.eta ? '（預計 ' + it.eta + '）' : '')) + replLinks(it.replaceBy, '，替代：') + '</li>'; }).join('') + '</ul></div>' : '') +
-      (S.fav.length ? '<h2 class="sec">我的常用藥</h2><ul class="results">' + S.fav.map(function (c) { var it = (S.byCode[norm(c)] || [])[0]; return it ? itemRow(it) : ''; }).join('') + '</ul>' : '') +
-      (recent.length ? '<h2 class="sec">最近查過</h2><ul class="results">' + recent.slice(0, 8).map(function (id) { return S.byId[id] ? itemRow(S.byId[id]) : ''; }).join('') + '</ul>' : '') +
+      (learnOn() ? '<div class="today"><p>' + (due ? '<strong>' + due + '</strong> 張卡片到期，每次最多 5 張' : '今天沒有到期的卡片') + '</p><a class="btn' + (due ? ' primary' : '') + '" href="#/learn' + (due ? '/go' : '') + '">' + (due ? '開始複習' : '看學習路徑') + '</a></div>' : '') +
+      '<div class="two">' + (rec.length ? '<section><h2 class="sec">最近查過</h2><ul class="results">' + rec.map(function (it) { return itemRow(it); }).join('') + '</ul></section>' : '') +
+      (fav.length ? '<section><h2 class="sec">我的常用藥</h2><ul class="results">' + fav.map(function (it) { return itemRow(it); }).join('') + '</ul></section>' : '') + '</div>' +
+      (mapOn ? '<h2 class="sec">全院 ' + live.length + ' 個品項</h2>' + atcStrip(live) + '<p class="small"><a href="#/map">開啟藥品地圖</a></p>' : '') +
       '<h2 class="sec">常見問題</h2><div class="grid cards">' + lensCards + '</div>' +
       '<h2 class="sec">依科別或場域</h2><p><a class="btn" href="#/browse">選擇科別或工作場域</a></p>' +
       '<h2 class="sec">近 30 日重要異動</h2><p class="muted small">只列新增、移除、停用缺藥等狀態，以及用法用量、劑量調整、禁忌、禁忌併用、警語、高警訊的修正。</p>' + changesList(ch.slice(0, 20)) +
       '<p><a href="#/changes">看全部異動</a></p>'
     , '');
+    var ab = $('#askBox'); if (ab) ab.onclick = function () { openPal(''); };
+    $$('[data-topic]').forEach(function (x) { x.onclick = function (e) { e.preventDefault(); openPal(' ' + x.dataset.topic); var q = $('#pq'); if (q) q.setSelectionRange(0, 0); }; });
     $('#q').value = '';
     var cp = $('#clrPlace'); if (cp) cp.onclick = function (e) { e.preventDefault(); S.place = ''; try { sessionStorage.removeItem('di_place'); } catch (x) {} drawBottom(); viewHome(); };
   }
@@ -580,9 +613,11 @@
     var active = r.hits.filter(function (h) { return h.it.status !== '已停用'; });
     var stopped = r.hits.filter(function (h) { return h.it.status === '已停用'; });
     var lens = p.intent ? { field: p.intent.field, seg: p.intent.seg } : null;
-    var intentNote = p.intent ? '<p class="notice" style="margin:0 0 8px">點選後直接打開「' + esc(F[p.intent.field] || p.intent.field) + '」段落</p>' : '';
+    var intentNote = p.intent ? '<p class="notice">點選後直接打開「' + esc(F[p.intent.field] || p.intent.field) + '」段落</p>' : '';
     if (!r.hits.length && !r.fuzzy.length) return viewMiss(p.q);
     var PAGE = 50, shown = PAGE;
+    var gs = feat('ask') && p.intent ? ansGroups(r.hits) : [];
+    if (gs.length) intentNote = '<div id="ansBox"></div>';
     setMain('<h1 class="page">搜尋「' + esc(p.q) + '」</h1>' + intentNote + (r.note ? '<p class="notice">' + esc(r.note) + '。</p>' : '') + (r.cls ? '<p class="notice">「' + esc(p.q) + '」依 ATC 分類列出' + esc(r.cls[1]) + '；沒有 ATC 的品項不會出現在這裡。</p>' : '') +
       '<p class="muted small">共 ' + active.length + ' 個使用中品項' + (stopped.length ? '、' + stopped.length + ' 個已停用' : '') + '。' + (active.length > 1 ? '請確認規格、劑型與代碼後再點選。' : '') + '</p>' +
       '<ul class="results" id="resList"></ul><p id="moreBox"></p>' +
@@ -595,6 +630,7 @@
       var b = $('#btnMore'); if (b) b.onclick = function () { shown += PAGE; draw(); };
     };
     draw();
+    if (gs.length) drawAns($('#ansBox'), gs, p.intent, '');
   }
 
   /* 查無結果：分辨主檔有此品項（建置中）、主檔也沒有、拼錯 */
@@ -605,7 +641,7 @@
       var html = '<h1 class="page">手冊中找不到「' + esc(q) + '」</h1>';
       var inBook = r.hits.filter(function (h) { return h.id && S.byId[h.id]; }), notBuilt = r.hits.filter(function (h) { return !(h.id && S.byId[h.id]); });
       if (inBook.length) {
-        html = '<h1 class="page">「' + esc(q) + '」在手冊中的名稱</h1><div class="field" style="padding:12px"><h3>手冊有這個藥，名稱寫法不同</h3><ul class="plain">' + inBook.map(function (h) {
+        html = '<h1 class="page">「' + esc(q) + '」在手冊中的名稱</h1><div class="field box"><h3>手冊有這個藥，名稱寫法不同</h3><ul class="plain">' + inBook.map(function (h) {
           return '<li><a href="#/item/' + encodeURIComponent(h.id) + '">' + esc(S.byId[h.id].name) + '</a> <span class="muted small">主檔名稱：' + esc(h.name) + '（' + esc(h.code) + '）</span></li>';
         }).join('') + '</ul></div>';
       }
@@ -633,7 +669,7 @@
     list.sort(function (a, b) { return a.name.localeCompare(b.name); });
     var target = L;
     setMain('<h1 class="page">' + esc(L.q) + (dept ? '｜' + esc(dept.name) : '') + '</h1><p class="muted">' + esc(L.name) + '。共 ' + list.length + ' 項' + (list.length < 20 ? '（建置中，其他品項尚未建立這段資料）' : '') + '，點選直接打開該段落。</p>' +
-      '<input class="filterin" style="margin:0 0 8px;width:100%" id="lensFilter" placeholder="在這個清單內篩選藥名或代碼">' +
+      '<input class="filterin" id="lensFilter" placeholder="在這個清單內篩選藥名或代碼">' +
       '<ul class="results" id="lensList">' + list.map(function (it) { return itemRow(it, '', lensTarget(target, it)); }).join('') + '</ul>', L.name);
     $('#lensFilter').oninput = function () {
       var q = norm(this.value);
@@ -742,7 +778,7 @@
     }) : [];
     setMain('<h1 class="page">' + esc(d.name) + '</h1>' +
       '<p class="muted small">本頁為查詢捷徑，不是本科用藥清單或用藥建議。' + (d.type === '場域' ? ' <button class="btn small" id="btnPlace">' + (S.place === d.name ? '已設為本班場域' : '設為本班場域') + '</button>' : '') + '</p>' +
-      (/草案|待確認/.test(d.state || '') ? '<p class="notice" style="margin:0 0 10px">範圍尚待本科確認。</p>' : '') +
+      (/草案|待確認/.test(d.state || '') ? '<p class="notice" >範圍尚待本科確認。</p>' : '') +
       '<div class="grid cards">' + lensChips + '</div>' +
       (pins.length ? '<h2 class="sec">本單位置頂</h2><ul class="results">' + pins.map(function (it) { return itemRow(it, '', lensForFirst); }).join('') + '</ul>' : '') +
       (top.length ? '<h2 class="sec">本單位最常查的 ' + top.length + ' 項（近 90 日）</h2><ul class="results">' + top.map(function (it) { return itemRow(it, '', lensForFirst); }).join('') + '</ul>' : '<p class="muted small">本單位查詢累積達 30 次後，這裡會列出最常查的品項。</p>') +
@@ -751,7 +787,7 @@
       }).join('') : '') +
       '<h2 class="sec">' + (ranged ? '依 ATC 分群' : kwAll ? '全院品項' : d.kw.length ? '相關藥理分類品項' : '本單位未設品項範圍') + (ranged || d.kw.length ? '（' + list.length + '）' : '') + '</h2>' +
       '<p class="muted small">本清單只含手冊已建置的品項；找不到請用上方搜尋，或 <button type="button" class="btn small" id="btnDeptNeed">回報建檔需求</button></p>' +
-      (list.length ? '<input class="filterin" style="margin:0 0 8px;width:100%" id="deptFilter" placeholder="在這個清單內篩選藥名或代碼">' : '') +
+      (list.length ? '<input class="filterin" id="deptFilter" placeholder="在這個清單內篩選藥名或代碼">' : '') +
       '<div id="deptGroups"></div><ul class="results" id="deptList"></ul><p id="deptMore"></p>' +
       (maybe.length ? '<details class="atcg" id="deptNoAtc"><summary>另有 ' + maybe.length + ' 項尚未編 ATC，可能屬於本科</summary><p class="muted small">' + (kwAll ? '列出全院所有尚未編 ATC 的品項。' : '依作用欄或品名的關鍵字列出，可能多列或漏列。') + '補上 ATC 後會自動歸入上方分群。</p><ul class="results">' + maybe.map(function (it) { return itemRow(it, '', lensForFirst); }).join('') + '</ul></details>'
         : noAtc.length ? '<p class="muted small">全院另有 ' + noAtc.length + ' 項尚未編 ATC，不會出現在本頁分群；可用搜尋查到。</p>' : ''), d.name);
@@ -803,7 +839,7 @@
 
   /* ---------- 異動公告、常用藥、我的回報 ---------- */
   function viewChanges(page) {
-    setMain('<h1 class="page">異動公告（近 30 日）</h1><p class="loading">載入中…</p>', '異動公告');
+    setMain('<h1 class="page">異動公告（近 30 日）</h1><div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '異動公告');
     api('changes_page', { page: page || 1 }).then(function (r) {
       if (!/^#\/changes/.test(location.hash)) return;
       var nav = r.pages > 1 ? '<div class="actions"><button type="button" class="btn small" id="chPrev"' + (r.page <= 1 ? ' disabled' : '') + '>上一頁</button><span class="muted small">第 ' + r.page + '／' + r.pages + ' 頁</span><button type="button" class="btn small" id="chNext"' + (r.page >= r.pages ? ' disabled' : '') + '>下一頁</button></div>' : '';
@@ -820,7 +856,7 @@
   }
 
   function viewMyReports() {
-    setMain('<h1 class="page">我的回報</h1><p class="loading">載入中…</p>', '我的回報');
+    setMain('<h1 class="page">我的回報</h1><div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '我的回報');
     api('my_reports').then(function (r) {
       setMain('<h1 class="page">我的回報</h1>' + (r.reports.length ? '<table class="t"><thead><tr><th>案件</th><th>品項與內容</th><th>處理情形</th></tr></thead><tbody>' + r.reports.map(function (x) {
         return '<tr><td>' + esc(x.id) + '<div class="muted small">' + esc(x.time) + '</div></td><td>' + esc(x.name || x.code) + '<div class="muted small">' + esc((x.section ? '【' + x.section + '】' : '') + x.text) + '</div></td><td><span class="chip' + (x.status === '已處理' ? ' ok' : '') + '">' + esc(x.status) + '</span>' + (x.reply ? '<div class="small">' + esc(x.reply) + '</div>' : '') + '</td></tr>';
@@ -830,7 +866,7 @@
 
   /* ---------- 藥師：資料完整度與檢查提醒 ---------- */
   function viewChecks() {
-    setMain('<h1 class="page">資料完整度</h1><p class="loading">載入中…</p>', '資料完整度');
+    setMain('<h1 class="page">資料完整度</h1><div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '資料完整度');
     api('checks').then(function (t) {
       var cv = t.coverage, onlyHi = false;
       var draw = function () {
@@ -863,7 +899,7 @@
     if (!it) { setMain('<h1 class="page">找不到這個品項</h1><p>可能已移除或代碼已變更，請重新搜尋。</p>', ''); return; }
     var body = S.items[id];
     if (!body) {
-      if (!S._keep) setMain('<p class="loading">載入中…</p>', it.name);
+      if (!S._keep) setMain('<div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', it.name);
       api('item', { id: id }).then(function (r) { S.items[id] = r.item; viewItem(id, field, seg, ver); })
         .catch(function (e) { setMain('<h1 class="page">' + esc(it.name) + '</h1><p class="msg">' + esc(errText(e)) + '</p>', it.name); });
       return;
@@ -872,7 +908,7 @@
     var f = body.f || {};
     var susAll = isSuspended(it, '全部');
     var held = body.held === '待上架';
-    var order = ROLE_ORDER[S.role] || ['dose', 'safety', 'admin', 'patient', 'info', 'items'];
+    var order = secOrder(), rd = feat('read');
     var secs = order.map(function (sid) { return SECTIONS.filter(function (s) { return s.id === sid; })[0]; });
     var warnTop = it.warn.filter(function (w) { return ['C3', 'C4', 'C5', 'C9'].indexOf(w.c) >= 0; });
     var nCore = CORE.filter(function (k) { return f[k]; }).length;
@@ -883,7 +919,7 @@
     var html = '<article class="item">' +
       '<div class="fp"><h1>' + esc(it.name) + '</h1>' +
       (it.aliases.length || cnText(it) ? '<div class="aliases">也稱：' + esc([cnText(it)].concat(it.aliases).filter(String).join('、')) + '</div>' : '') +
-      '<div class="row">' + codeChips(it) + badges(it, false) +
+      '<div class="row">' + codeChips(it) + (rd ? routeChip(it) : '') + badges(it, false) + (rd && !susAll && !held && f.preg ? '<span class="chip">懷孕分級 ' + esc(String(f.preg).split('\n')[0].slice(0, 40)) + '</span>' : '') +
       '<span class="muted small">本頁更新於 ' + esc(it.updated || '') + '｜核心 9 欄已建 ' + nCore + ' 欄</span>' +
       (S.shared ? '' : '<button type="button" class="btn small" id="btnFav" aria-pressed="' + isFav + '">' + (isFav ? '★ 已在常用' : '☆ 加入常用') + '</button>') + cmpBtn(it) + '</div>' + insertLinks(it) +
       (it.orphan && !it.orphanDone ? '<div class="alertbox warn"><h3>來源已移除，待確認</h3><p>此品項已從手冊來源表移除（' + esc(it.orphan) + '），以下為移除前的最後內容。使用前請洽藥師確認。' + esc(contact()) + '</p></div>' : '') +
@@ -893,23 +929,25 @@
       (it.replaces ? '<div class="notice">本品項取代 ' + replLinks(it.replaces) + (it.swapOk ? '' : '（換廠後的產品資訊待確認）') + '。新舊並存期間，請依手上包裝開啟對應品項。</div>' : '') +
       (held ? '<div class="alertbox"><h3>待上架</h3><p>此品項尚未開始使用，暫不提供用法等臨床內容。' + esc(contact()) + '</p></div>' : '') +
       (susAll ? '<div class="alertbox"><h3>此品項暫停顯示</h3><p>內容正在確認，暫不提供；請洽藥師。' + esc(contact()) + '</p></div>' : '') +
-      (!susAll && !held && f.warn ? '<div class="alertbox"><h3>警語</h3><p>' + esc(f.warn) + '</p></div>' : '') +
+      (!susAll && !held && f.warn ? '<div class="alertbox boxed"><h3>警語</h3><p>' + esc(f.warn) + '</p></div>' : '') +
       (warnTop.length ? '<div class="alertbox warn"><h3>資料提醒</h3><p>' + warnTop.map(function (w) { return esc(w.m); }).join('\n') + '</p></div>' : '') +
       '</div>';
 
     if (!susAll && !held) {
-      html += roleBar(it);
-      html += '<nav class="secnav" aria-label="資訊區">' + secs.map(function (s, i) { return '<a href="#sec-' + s.id + '" data-sec="' + s.id + '"' + (i === 0 ? ' class="on"' : '') + '>' + esc(s.name) + '</a>'; }).join('') + '</nav>';
+      html += (rd ? viewSwitch() : '') + roleBar(it);
+      html += '<nav class="secnav" aria-label="資訊區">' + secs.map(function (s, i) { return '<a href="#sec-' + s.id + '" data-sec="' + s.id + '"' + (i === 0 ? ' class="on s-' + s.id + '"' : ' class="s-' + s.id + '"') + '>' + ic(s.id) + esc(s.name) + '</a>'; }).join('') + '</nav>';
       secs.forEach(function (s) { html += renderSection(it, body, s); });
     }
     html += '</article>';
+    if (rd && !susAll && !held) html = '<div class="itemgrid g">' + html + '<aside class="smap" aria-label="段落地圖">' + secMap(it, body) + '</aside></div>';
     setMain(html, it.name);
-    wireItem(it, body);
+    wireItem(it, body); wireRead(it, body);
 
     if (field && !S._keep) {
       var el = $('#fld-' + field);
       if (el) {
         el.classList.add('target');
+        if (!S._ansSkip) { var ckS = ckOf(field, seg); if (seenSeg(it, ckS)) askAdd(el, it, ckS); }
         if (seg) { var btn = $$('.segs button', el).filter(function (b) { return b.dataset.seg.toLowerCase().indexOf(seg.toLowerCase()) >= 0; })[0]; if (btn) btn.click(); }
         if (ver && body.fu && body.fu[field] && body.fu[field] > ver) {
           el.insertAdjacentHTML('afterbegin', '<div class="notice">你收到的是 ' + esc(ver) + ' 的連結；此段已於 ' + esc(body.fu[field]) + ' 修正，以下為目前內容。</div>');
@@ -1021,16 +1059,17 @@
 
   /* 職類快捷：醫師三個跳轉；護理師給藥前核對 */
   function roleBar(it) {
-    if (S.role === '醫師') return '<div class="quick"><a href="#fld-ind" data-jump="ind">適應症與健保</a><a href="#fld-dose" data-jump="dose">劑量與腎肝調整</a><a href="#fld-ci" data-jump="ci">禁忌與併用</a></div>';
-    if (S.role === '護理師') return '<div class="quick"><button type="button" class="btn small primary" id="btnPreCheck">給藥前核對</button><a href="#fld-store" data-jump="store">儲存</a><a href="#fld-nurse" data-jump="nurse">醫護用藥須知</a></div>';
-    if (S.role === '藥師') return '<div class="quick"><a href="#fld-ddi" data-jump="ddi">禁忌併用</a><a href="#fld-adj" data-jump="adj">劑量調整</a><a href="#sec-items" data-jump="items">同成分品項</a><a href="#/checks">資料完整度</a>' + (feat('lint') && it.lint && it.lint[0] + it.lint[1] + it.lint[2] ? '<button type="button" class="btn small" id="btnLint">寫法提醒 ' + (it.lint[0] + it.lint[1] + it.lint[2]) + '</button>' : '') + '</div>';
+    var vr = vRole();
+    if (vr === '醫師') return '<div class="quick"><a href="#fld-ind" data-jump="ind">適應症與健保</a><a href="#fld-dose" data-jump="dose">劑量與腎肝調整</a><a href="#fld-ci" data-jump="ci">禁忌與併用</a></div>';
+    if (vr === '護理師') return '<div class="quick"><button type="button" class="btn small primary" id="btnPreCheck">給藥前核對</button><a href="#fld-store" data-jump="store">儲存</a><a href="#fld-nurse" data-jump="nurse">醫護用藥須知</a></div>';
+    if (vr === '藥師') return '<div class="quick"><a href="#fld-ddi" data-jump="ddi">禁忌併用</a><a href="#fld-adj" data-jump="adj">劑量調整</a><a href="#sec-items" data-jump="items">同成分品項</a>' + (S.role === '藥師' ? '<a href="#/checks">資料完整度</a>' : '') + (S.role === '藥師' && feat('lint') && it.lint && it.lint[0] + it.lint[1] + it.lint[2] ? '<button type="button" class="btn small" id="btnLint">寫法提醒 ' + (it.lint[0] + it.lint[1] + it.lint[2]) + '</button>' : '') + '</div>';
     return '';
   }
 
   function renderSection(it, body, s) {
     var f = body.f || {};
     var susSec = isSuspended(it, s.name);
-    var h = '<section class="section" id="sec-' + s.id + '"><h2><span>' + esc(s.name) + ' <span class="muted small">｜' + esc(s.q) + '</span></span>' +
+    var h = '<section class="section s-' + s.id + '" id="sec-' + s.id + '"><h2><span>' + ic(s.id) + ' ' + esc(s.name) + ' <span class="muted small">｜' + esc(s.q) + '</span></span>' +
       '<span class="tools"><button type="button" data-report="' + esc(s.name) + '">回報疑義</button>' +
       (s.id === 'patient' && !susSec ? '<button type="button" data-print="1">列印衛教單</button>' : '') + '</span></h2>';
     if (susSec) return h + '<div class="alertbox"><h3>此資訊區暫停顯示</h3><p>內容正在確認，請洽藥師。' + esc(contact()) + '</p></div></section>';
@@ -1057,21 +1096,21 @@
     var tags = k === 'nurse' && text ? splitTags(text) : null;
     var parts = segs || tags;
     var fu = body.fu && body.fu[k];
-    var h = '<div class="field" id="' + id + '"><header><h3>' + esc(name) + (fu && daysAgo(fu) <= 30 ? ' <span class="chip ok">' + esc(fu) + ' 修正</span>' : '') + '</h3><span class="tools">' +
+    var h = '<div class="field" id="' + id + '"><header><h3>' + esc(name) + (fu && daysAgo(fu) <= 30 ? ' <span class="chip ok">' + esc(fu) + ' 修正</span>' : fu ? '<span class="fdate">修正 ' + esc(fu) + '</span>' : '') + '</h3><span class="tools">' +
       (empty ? '' : '<button type="button" data-copy="' + esc(k) + '">複製</button><button type="button" data-share="' + esc(k) + '">分享這一段</button>') +
-      (parts ? '<button type="button" data-raw="' + esc(k) + '">看原文</button>' : '') + xButton(it, k) + '</span></header>';
+      (parts ? '<button type="button" data-raw="' + esc(k) + '">看原文</button>' : '') + (learnOn() && !empty && F[k] && !/^x\d/.test(k) ? '<button type="button" data-ladd="' + esc(it.codes[0] + '|' + ckOf(k, '').k) + '">加入複習</button>' : '') + xButton(it, k) + '</span></header>';
     if (conflict) h += '<div class="notice">此項有兩版內容，尚待確認；兩版都列在下方。</div>';
     if (it.noPrint.indexOf(k) >= 0) h += '<div class="notice">此項含查核註記，整理完成前不列入病人衛教單。</div>';
     if (empty) {
       h += '<div class="body empty">' + (k === 'ddi' ? '此項尚未建置（不代表沒有交互作用；完整檢核以醫令系統為準）' : '此項尚未建置，請洽藥師。' + esc(contact())) + '</div>';
     } else if (parts && parts.length > 1) {
       h += '<div class="segs">' + '<button type="button" class="on" data-seg="">全部</button>' + uniqHeads(parts).map(function (hh) { return '<button type="button" data-seg="' + esc(hh) + '">' + esc(zhSeg(hh)) + '</button>'; }).join('') + '</div>' +
-        '<div class="body" data-rendered="1">' + parts.map(function (p) { return '<span class="seg" data-h="' + esc(p.h || '') + '">' + (p.pre ? '<span class="seg-h">' + esc(p.pre) + '</span>' : '') + esc(p.t) + '</span>'; }).join('') + '</div>' +
+        '<div class="body" data-rendered="1">' + parts.map(function (p) { return '<span class="seg" data-h="' + esc(p.h || '') + '">' + (p.pre ? '<span class="seg-h">' + esc(p.pre) + '</span>' : '') + codeTx(p.t, k) + '</span>'; }).join('') + '</div>' +
         '<div class="body" data-rawbody="1" hidden>' + esc(text) + '</div>';
     } else {
       if (k === 'ddi') h += '<input class="filterin" data-ddi="1" placeholder="輸入藥名，查是否列在此清單內">';
-      h += '<div class="body" data-text="1">' + esc(text) + '</div>';
-      if (k === 'ddi') h += '<p class="muted small" style="padding:0 12px 8px;margin:0">此欄只列已核對的禁忌等級；完整交互作用檢核以醫令系統為準，需要時請洽藥師。</p>';
+      h += '<div class="body" data-text="1">' + (k === 'ddi' ? esc(text) : codeTx(text, k)) + '</div>';
+      if (k === 'ddi') h += '<p class="muted small">此欄只列已核對的禁忌等級；完整交互作用檢核以醫令系統為準，需要時請洽藥師。</p>';
     }
     return h + '</div>';
   }
@@ -1253,7 +1292,6 @@
         var n = 0;
         box.innerHTML = esc(raw).replace(re, function (m) { n++; return '<mark class="hl">' + m + '</mark>'; });
         var tip = inp.parentNode.querySelector('.ddi-tip') || inp.insertAdjacentElement('afterend', Object.assign(document.createElement('p'), { className: 'muted small ddi-tip' }));
-        tip.style.padding = '0 12px'; tip.style.margin = '4px 0 0';
         tip.textContent = n ? '清單內出現 ' + n + ' 次（只比對此欄文字，請閱讀上下文）' : '此欄文字未出現「' + q + '」；不代表可以併用，完整檢核以醫令系統為準。';
       };
     });
@@ -1368,191 +1406,14 @@
   /* =========================================================
    * 管理頁（手機可操作）
    * ========================================================= */
-  var OPS = {
-    stop: { name: '停用', fields: [['date', '停用日（留空＝今天；可填未來日期，到日自動生效）', 'date'], ['replaceBy', '替代品項代碼（選填，必須是院內使用中代碼）', 'text'], ['notice', '公告文字（選填）', 'text']] },
-    short: { name: '暫時缺藥', fields: [['notice', '公告文字（例：缺貨中，請改開 ○○）', 'text'], ['eta', '預計恢復日（選填，到期寄信提醒，不會自動恢復）', 'date'], ['replaceBy', '替代品項代碼（選填）', 'text']] },
-    restore: { name: '恢復供應／取消停用', fields: [] },
-    pending: { name: '設為待上架', fields: [['notice', '公告文字（選填）', 'text']] },
-    swap: { name: '換廠', fields: [['newCode', '新品項代碼（先在來源表加新列並同步）', 'text'], ['date', '舊品停用日（新舊並存期間填未來日期）', 'date'], ['notice', '舊品頁公告（留空＝自動產生）', 'text']] },
-    hold: { name: '撤下內容', fields: [['section', '範圍', 'section'], ['reason', '原因（會顯示在首頁）', 'text']] },
-    unhold: { name: '恢復顯示', fields: [['section', '範圍', 'section']] }
-  };
-
-  function viewAdmin(sub) {
-    if (!S.boot.user.isAdmin) return viewHome();
-    setMain('<h1 class="page">管理</h1><p class="loading">載入中…</p>', '管理');
-    api('admin_todo').then(function (t) {
-      var health = t.health.map(function (h) { return '<tr><td>' + (h.ok ? '<span class="chip ok">正常</span>' : '<span class="chip hi">需處理</span>') + '</td><td>' + esc(h.item) + '</td><td>' + esc(h.detail) + (h.ok ? '' : '<div class="muted small">' + esc(h.fix) + '</div>') + '</td></tr>'; }).join('');
-      var list = function (arr, fn) { return arr.length ? '<ul class="plain">' + arr.map(fn).join('') + '</ul>' : '<p class="muted">沒有。</p>'; };
-      var itemLink = function (x) { return '<a href="#/item/' + encodeURIComponent(x.id) + '">' + esc(x.name) + '</a> <span class="code">' + esc(x.code) + '</span>'; };
-      setMain('<h1 class="page">管理</h1>' +
-        (t.held ? '<div class="alertbox"><h3>同步未發布（網頁沿用上一版）</h3><p>' + esc(t.held.msg) + '</p><p><button class="btn primary" id="btnPublish">我已確認，發布這次同步</button></p></div>' : '') +
-        (t.paused ? '<div class="alertbox warn"><h3>自動同步已暫停</h3><p>回復版本後暫停，避免被來源表的舊錯誤蓋回。來源已修正後按下方按鈕。</p><p><button class="btn primary" id="btnResume">恢復自動同步</button></p></div>' : '') +
-        '<h2 class="sec">處理一個品項</h2><p class="muted small">停用、缺藥、恢復、換廠、撤下內容都在這裡做；新增與修改內容請改來源表「新手冊」。</p>' +
-        '<input class="filterin" id="admQ" placeholder="輸入藥名或代碼"><ul class="results" id="admRes"></ul><div id="admOp"></div>' +
-        '<p><button class="btn" id="btnSync">立即同步</button> <a class="btn" href="#/admin/versions">回復版本</a> <span class="muted small">資料版本 ' + esc(t.version) + '，同步於 ' + esc(fmtTime(t.syncedAt)) + (t.lastSync ? '；上次新增 ' + t.lastSync.added + '、內容修正 ' + t.lastSync.modified + '、狀態異動 ' + (t.lastSync.status || 0) + '、移除 ' + t.lastSync.removed : '') + '</span></p>' +
-        '<h2 class="sec">系統檢查</h2><table class="t"><tbody>' + health + '</tbody></table>' +
-        '<h2 class="sec">回報（' + t.reports.length + ' 件待處理）</h2>' + (t.reports.length ? t.reports.map(function (r) {
-          return '<div class="field"><header><h3>' + (r.kind === '立即危害' ? '<span class="chip hi">立即危害</span> ' : '<span class="chip">' + esc(r.kind) + '</span> ') + esc(r.name || r.code) + '</h3><span class="muted small">' + esc(r.id) + '｜' + esc(r.time) + '｜' + esc(r.role || '') + ' ' + esc(r.by) + '</span></header>' +
-            '<div class="body">' + esc(r.section ? '【' + r.section + '】' : '') + esc(r.text) + '</div>' +
-            '<div class="form" style="padding:0 12px 12px"><label>處理回覆（回報者看得到）</label><input data-reply="' + r.row + '" maxlength="500"><div class="actions">' +
-            ['處理中', '不處理', '已處理'].map(function (st) { return '<button class="btn small' + (st === '已處理' ? ' primary' : '') + '" data-st="' + st + '" data-row="' + r.row + '" data-id="' + esc(r.id) + '">' + st + '</button>'; }).join('') + '</div></div></div>';
-        }).join('') : '<p class="muted">沒有待處理回報。</p>') +
-        '<h2 class="sec">來源已移除，待確認（' + t.orphans.length + '）</h2><p class="muted small">保留最後內容 ' + '14 天後自動轉為已停用；確定要移除可直接按「確認移除」。若是誤刪，把列補回來源表即可。</p>' +
-        list(t.orphans, function (x) { return '<li>' + itemLink(x) + ' 自 ' + esc(x.since) + ' <button class="btn small" data-rm="' + esc(x.id) + '">確認移除</button></li>'; }) +
-        '<h2 class="sec">管理資料提醒（' + t.alerts.length + '）</h2>' + list(t.alerts, function (a) { return '<li><span class="code">' + esc(a.code) + '</span> ' + esc(a.msg) + '</li>'; }) +
-        '<h2 class="sec">預定停用（' + t.pending.length + '）・暫時缺藥（' + t.shortage.length + '）・新進品項（' + t.isNew.length + '）</h2>' +
-        list(t.pending, function (x) { return '<li>' + itemLink(x) + '｜' + esc(x.date) + ' 生效</li>'; }) +
-        list(t.shortage, function (x) { return '<li>' + itemLink(x) + '｜' + esc(x.eta ? '預計 ' + x.eta : '未填預計恢復日') + (x.notice ? '｜' + esc(x.notice) : '') + '</li>'; }) +
-        '<details><summary>新進品項 ' + t.isNew.length + ' 項</summary>' + list(t.isNew, function (x) { return '<li>' + itemLink(x) + '</li>'; }) + '</details>' +
-        '<h2 class="sec">院內品項總表比對</h2>' + (t.catalog && t.catalog.size ? '<p>主檔 ' + t.catalog.size + ' 個代碼；主檔有、手冊未建 ' + t.catalog.only + ' 個；手冊有、主檔沒有 ' + t.catalog.handbookOnly.length + ' 個' + (t.catalog.handbookOnly.length ? '（建議確認是否停用）：' + esc(t.catalog.handbookOnly.slice(0, 40).join('、')) : '') + '</p>' : '<p class="muted">「院內品項總表」分頁尚未載入（第一次需在試算表允許 IMPORTRANGE 存取）。</p>') +
-        '<h2 class="sec">建檔需求（使用者按「我需要」）</h2>' + (t.needs.length ? '<p>' + t.needs.map(function (n) { return esc(n.q + (n.name ? ' ' + n.name : '')) + '（' + n.n + '）'; }).join('、') + '</p>' : '<p class="muted">沒有。</p>') +
-        '<h2 class="sec">查無結果的字詞</h2>' + (function () {
-          var open = t.miss.filter(function (m) { return !search(norm(m.q)).hits.length; }), done = t.miss.length - open.length;
-          return (open.length ? '<p class="muted small">按「設成別名」後選一個品項，下次搜尋這個字就找得到。</p><ul class="plain">' + open.slice(0, 20).map(function (m) { return '<li>' + esc(m.q) + '（' + m.n + ' 次） <button class="btn small" data-alias="' + esc(m.q) + '">設成別名</button></li>'; }).join('') + '</ul>' : '<p class="muted">沒有待處理的字詞。</p>') + (done ? '<p class="muted small">另有 ' + done + ' 個字詞現在已查得到。</p>' : '');
-        })() +
-        (t.xdb ? '<h2 class="sec">外部資料庫連結（ⓘ）</h2><p>對照 ' + t.xdb.total + ' 列：已核對 ' + t.xdb.ok + '、藥師已確認 ' + t.xdb.sure + '；待對照 ' + t.xdb.missN + '。</p><p class="muted small">未經藥師確認的列，只有管理者看得到直達連結，其他人走搜尋。可在藥品頁 ⓘ 內逐一確認，或在控制台「外部資料庫對照」分頁的「藥師確認」欄整批填姓名。</p>' + t.xdb.src.map(function (x) {
-          return '<div class="featrow"><div><b>' + esc(x.name) + '</b><div class="muted small">近 30 天點 ' + x.clicks + ' 次；近 7 天失效回報 ' + x.bad + ' 件' + (x.bad >= 3 ? '，<b>建議先改為只用搜尋</b>' : '') + '</div></div><div class="linkrow">' + ['直達', '只用搜尋', '隱藏'].map(function (v) { return '<button type="button" class="btn small' + (x.mode === v ? ' primary' : '') + '" aria-pressed="' + (x.mode === v) + '" data-xmode="' + x.k + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
-        }).join('') + (t.xdb.missN ? '<details><summary>待對照（' + t.xdb.missN + '）</summary><p>' + t.xdb.miss.map(function (m) { return esc(m.key) + ' ' + esc(m.name); }).join('、') + '</p></details>' : '') : '') +
-        deptCheckHtml(t.depts || []) + (t.cmp ? cmpAdminHtml(t.cmp) : '') +
-        '<h2 class="sec">功能開關</h2><p class="muted small">「管理者」＝只有管理者看得到，試用確認後再開放給全部人。</p>' + (t.features || []).map(function (f) {
-          return '<div class="featrow"><div><b>' + esc(f.name) + '</b><div class="muted small">' + esc(f.note) + '</div></div><div class="linkrow">' + ['全部', '管理者', '關閉'].map(function (v) { return '<button type="button" class="btn small' + (f.value === v ? ' primary' : '') + '" aria-pressed="' + (f.value === v) + '" data-feat="' + f.key + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
-        }).join('') +
-        (t.aux ? '<h2 class="sec">輔助資料與寫法檢核</h2><p>有 ATC ' + t.aux.atc + '、中文商品名 ' + t.aux.cn + '、食藥署仿單 ' + t.aux.lic + '（共 ' + t.aux.total + ' 品項）。寫法問題 A 級 ' + t.aux.lint[0] + '、B 級 ' + t.aux.lint[1] + '、C 級 ' + t.aux.lint[2] + ' 筆，明細在控制台「撰寫檢核」分頁。</p>' : '') +
-        '<h2 class="sec">名單</h2><p>有效帳號 ' + t.users.total + '；格式錯誤 ' + t.users.bad.length + '；重複 ' + t.users.dup.length + '；超過 180 天未登入 ' + t.users.inactive.length + '</p>' +
-        (t.users.bad.length ? '<p class="small">格式錯誤：' + t.users.bad.map(function (b) { return '第 ' + b.row + ' 列 ' + esc(b.v); }).join('、') + '</p>' : '') +
-        '<h2 class="sec">資料檢查提醒（' + t.checks.length + '）</h2><p class="muted small">修改來源表對應欄位，下次同步即消失。</p>' + checksBlock(t.checks) +
-        '<h2 class="sec">暫停顯示中</h2>' + (t.suspended.length ? '<p>' + t.suspended.map(function (s) { return esc(s.code + '｜' + s.section + (s.reason ? '｜' + s.reason : '')); }).join('<br>') + '</p>' : '<p class="muted">沒有。</p>')
-      , '管理');
-      wireAdmin(t);
-      if (sub === 'versions') adminVersions();
-    }).catch(function (e) { setMain('<h1 class="page">管理</h1><p class="msg">' + esc(errText(e)) + '</p>', '管理'); });
-  }
-
-  function afterAdmin(r) {
-    toast(r.message + (r.sync ? (r.sync.ok ? '，已同步' : '；同步未完成：' + (r.sync.message || r.sync.error)) : ''));
-    return api('boot').then(function (b) { applyBoot(b); return loadChanged(); }).then(function () { viewAdmin(); });
-  }
-
-  function wireAdmin(t) {
-    var q = $('#admQ');
-    q.oninput = function () {
-      var v = norm(this.value);
-      if (v.length < 2) { $('#admRes').innerHTML = ''; return; }
-      var r = search(v).hits.slice(0, 8);
-      $('#admRes').innerHTML = r.map(function (h) { return '<li class="result"><a href="#" data-pick="' + esc(h.it.id) + '"><div class="rname">' + esc(h.it.name) + '</div><div class="rmeta">' + codeChips(h.it) + badges(h.it, true) + '</div></a></li>'; }).join('');
-      $$('[data-pick]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); pickItem(S.byId[a.dataset.pick]); }; });
-    };
-    $$('[data-feat]').forEach(function (b) { b.onclick = function () {
-      if (b.dataset.val === '全部' && !confirmBox('開放給全部使用者？')) return;
-      b.disabled = true; api('admin_feature', { key: b.dataset.feat, value: b.dataset.val }).then(afterAdmin).catch(function (e) { b.disabled = false; toast(errText(e)); });
-    }; });
-    $$('[data-xmode]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('admin_xdb', { op: 'mode', src: b.dataset.xmode, value: b.dataset.val }).then(function (r) { return loadX().then(function () { return afterAdmin(r); }); }).catch(function (e) { b.disabled = false; toast(errText(e)); }); }; });
-    $$('[data-alias]').forEach(function (b) { b.onclick = function () { aliasModal(b.dataset.alias); }; });
-    wireCmpAdmin(t);
-    $('#btnSync').onclick = function () {
-      var b = this; b.disabled = true; b.textContent = '同步中…（約 30–60 秒）';
-      api('admin_sync').then(function (r) { toast(r.ok ? '同步完成：' + r.items + ' 項' : '未發布：' + (r.message || r.error)); return api('boot').then(function (bt) { applyBoot(bt); S.items = {}; return loadAll(); }); })
-        .then(function () { viewAdmin(); }).catch(function (e) { toast(errText(e)); viewAdmin(); });
-    };
-    var bp = $('#btnPublish'); if (bp) bp.onclick = function () { bp.disabled = true; bp.textContent = '發布中…'; api('admin_item', { op: 'publish' }).then(afterAdmin).catch(function (e) { toast(errText(e)); }); };
-    var br = $('#btnResume'); if (br) br.onclick = function () { br.disabled = true; api('admin_item', { op: 'resume' }).then(afterAdmin).catch(function (e) { toast(errText(e)); }); };
-    $$('[data-rm]').forEach(function (b) { b.onclick = function () { if (!confirmBox('確認移除？品項會轉為已停用，舊代碼仍查得到。')) return; b.disabled = true; api('admin_item', { op: 'confirm_remove', id: b.dataset.rm }).then(afterAdmin).catch(function (e) { toast(errText(e)); }); }; });
-    $$('[data-split]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('admin_item', { op: 'alias_split', key: b.dataset.split }).then(afterAdmin).catch(function (e) { toast(errText(e)); }); }; });
-    $$('[data-st]').forEach(function (b) {
-      b.onclick = function () {
-        var row = b.dataset.row;
-        api('admin_report', { row: row, id: b.dataset.id, status: b.dataset.st, reply: ($('[data-reply="' + row + '"]') || {}).value || '' })
-          .then(function () { toast('已更新'); viewAdmin(); }).catch(function (e) { toast(errText(e)); });
-      };
-    });
-  }
-  function aliasModal(word) {
-    modal('把「' + word + '」設成別名', '<label for="alQ">要指到哪個品項</label><input class="filterin" id="alQ" placeholder="輸入藥名或代碼"><ul class="results" id="alRes"></ul><div class="actions"><button type="button" class="btn" data-close>取消</button></div>');
-    $('#alQ').oninput = function () {
-      var v = norm(this.value);
-      $('#alRes').innerHTML = v.length < 2 ? '' : search(v).hits.slice(0, 8).map(function (h) { return '<li class="result"><a href="#" data-to="' + esc(h.it.id) + '"><div class="rname">' + esc(h.it.name) + '</div><div class="rmeta">' + codeChips(h.it) + '</div></a></li>'; }).join('');
-      $$('[data-to]').forEach(function (a) { a.onclick = function (e) {
-        e.preventDefault(); var it = S.byId[a.dataset.to];
-        if (!confirmBox('以後搜尋「' + word + '」會列出：' + it.name + '。確定？')) return;
-        closeModal(); toast('處理中…'); api('admin_item', { op: 'alias_add', codes: [it.codes[0]], alias: word }).then(afterAdmin).catch(function (x) { toast(errText(x)); });
-      }; });
-    };
-  }
-  function confirmBox(msg) { return window.confirm ? window.confirm(msg) : true; }
-
-  /* 選好品項 → 選動作 → 看影響範圍 → 送出 */
-  function pickItem(it) {
-    $('#admRes').innerHTML = '';
-    var multi = it.codes.length > 1;
-    var box = $('#admOp');
-    box.innerHTML = '<div class="field"><header><h3>' + esc(it.name) + '</h3><span>' + badges(it, true) + '</span></header><div class="form" style="padding:0 12px 12px">' +
-      (multi ? '<p class="small">這一頁有 ' + it.codes.length + ' 個代碼。先勾選要處理的代碼（不預選全部）：</p>' + it.codes.map(function (c) { var st = (it.codeStatus || []).filter(function (x) { return x.c === c; })[0] || {}; return '<label class="check"><input type="checkbox" name="opc" value="' + esc(c) + '"> ' + esc(c) + ' <span class="muted small">' + esc(st.s || '') + '</span></label>'; }).join('') : '<input type="hidden" name="opc" value="' + esc(it.codes[0]) + '">') +
-      '<label>要做什麼</label><div class="opbtns">' + Object.keys(OPS).map(function (k) { return '<button type="button" class="btn small" data-op="' + k + '">' + OPS[k].name + '</button>'; }).join('') + '</div><div id="opForm"></div></div></div>';
-    $$('[data-op]', box).forEach(function (b) { b.onclick = function () { $$('[data-op]', box).forEach(function (x) { x.classList.toggle('primary', x === b); }); opForm(it, b.dataset.op); }; });
-    box.scrollIntoView({ block: 'start' });
-  }
-
-  function opForm(it, op) {
-    var o = OPS[op];
-    var secOpts = '<option>全部</option>' + SECTIONS.slice(0, 5).map(function (s) { return '<option>' + s.name + '</option>'; }).join('');
-    $('#opForm').innerHTML = o.fields.map(function (fd) {
-      return '<label for="op_' + fd[0] + '">' + esc(fd[1]) + '</label>' + (fd[2] === 'section' ? '<select id="op_' + fd[0] + '">' + secOpts + '</select>' : '<input id="op_' + fd[0] + '" type="' + fd[2] + '" maxlength="200">');
-    }).join('') + '<div id="opImpact" class="notice"></div><div class="actions"><button type="button" class="btn primary" id="opGo">確認' + esc(o.name) + '</button></div>';
-    var impact = function () {
-      var codes = op === 'swap' ? [it.codes[0]] : $$('input[name=opc]').filter(function (x) { return x.type === 'hidden' || x.checked; }).map(function (x) { return x.value; });
-      var lines = [];
-      if (!codes.length) lines.push('請先勾選代碼。');
-      else {
-        lines.push('影響代碼：' + codes.join('、') + (it.codes.length > codes.length ? '（同頁其他代碼 ' + it.codes.filter(function (c) { return codes.indexOf(c) < 0; }).join('、') + ' 不受影響）' : ''));
-        if ((op === 'hold' || op === 'unhold') && it.codes.length > 1) lines.push('撤下內容以「頁」為單位：' + it.codes.join('、') + ' 共用同一頁，全部會一起撤下或恢復。');
-        var refs = S.index.filter(function (x) { return x.id !== it.id && (String(x.replaceBy).split(/[、,，\s]+/).some(function (c) { return codes.indexOf(c) >= 0; }) || String(x.replaces).split(/[、,，\s]+/).some(function (c) { return codes.indexOf(c) >= 0; })); });
-        if (refs.length) lines.push('以下品項把它列為替代或接續：' + refs.map(function (x) { return x.name; }).join('、'));
-        if (op === 'stop' || op === 'swap') lines.push('停用後舊代碼仍查得到，頁面標示停用日與替代品項。');
-        if (op === 'hold') lines.push('已開啟的頁面 1 分鐘內隱藏；複製、列印也會被擋。');
-        if (['stop', 'short', 'restore', 'pending', 'swap'].indexOf(op) >= 0) lines.push('送出後會立即同步（約 30 秒）。');
-      }
-      $('#opImpact').innerHTML = lines.map(esc).join('<br>');
-      return codes;
-    };
-    $$('input[name=opc]').forEach(function (x) { x.onchange = impact; });
-    impact();
-    $('#opGo').onclick = function () {
-      var codes = impact(); if (!codes.length) return;
-      var p = { op: op, codes: codes, id: it.id };
-      o.fields.forEach(function (fd) { var el = $('#op_' + fd[0]); if (el) p[fd[0]] = el.value; });
-      if (op === 'swap') { p.oldCode = it.codes[0]; if (!p.newCode) { toast('請填新品項代碼'); return; } if (!(S.byCode[norm(p.newCode)] || []).length) { toast('找不到新品項代碼 ' + p.newCode + '；請先在來源表加列並同步'); return; } }
-      if (p.replaceBy && !(S.byCode[norm(p.replaceBy)] || []).length) { toast('找不到替代品項代碼 ' + p.replaceBy); return; }
-      var b = this; b.disabled = true; b.textContent = '處理中…';
-      api('admin_item', p).then(afterAdmin).catch(function (e) { b.disabled = false; b.textContent = '確認' + o.name; toast(errText(e)); });
-    };
-  }
-
-  function adminVersions() {
-    api('admin_versions').then(function (r) {
-      modal('回復版本', '<p class="muted small">只回復藥品內容；停用、缺藥、撤下維持目前設定。回復後自動同步會暫停，待來源表修正後再按「恢復自動同步」。</p><p>目前：' + esc(r.current) + '</p><ul class="plain">' +
-        r.versions.filter(function (v) { return v.v !== r.current; }).map(function (v) { return '<li>' + esc(v.v) + ' <button class="btn small" data-rb="' + esc(v.id) + '">回復到這一版</button></li>'; }).join('') + '</ul><div class="actions"><button type="button" class="btn" data-close>關閉</button></div>');
-      $$('[data-rb]').forEach(function (b) {
-        b.onclick = function () {
-          if (!confirmBox('確定把內容回復到這一版？')) return;
-          b.disabled = true; b.textContent = '回復中…';
-          api('admin_rollback', { fileId: b.dataset.rb }).then(function (x) { closeModal(); afterAdmin({ message: '已回復到 ' + x.from + '（' + x.items + ' 項），自動同步已暫停' }); location.hash = '#/admin'; })
-            .catch(function (e) { toast(errText(e)); });
-        };
-      });
-    }).catch(function (e) { toast(errText(e)); });
-  }
-
-  /* =========================================================
-   * 小工具
-   * ========================================================= */
   function modal(title, html) {
+    if ($('#modal').hidden) S._mBack = document.activeElement;
     $('#modalTitle').textContent = title; $('#modalBody').innerHTML = html; $('#modal').hidden = false;
     $$('[data-close]', $('#modal')).forEach(function (b) { b.addEventListener('click', closeModal); });
     var first = $('input,select,textarea,button', $('#modalBody')); if (first) first.focus({ preventScroll: true });
     [$('#modal'), $('#modalBody'), $('#modalBody').parentNode].forEach(function (el) { el.scrollTop = 0; });
   }
-  function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
+  function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; if (S._mBack && S._mBack.isConnected) S._mBack.focus({ preventScroll: true }); S._mBack = null; }
   function toast(t) { var el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(el._t); el._t = setTimeout(function () { el.hidden = true; }, 4000); }
   function fmtTime(iso) { if (!iso) return ''; var d = new Date(iso); return d.toLocaleString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei' }); }
   function copyText(t) {
@@ -1716,7 +1577,7 @@
     var bar = $('#cmpBar'); if (!bar) return;
     cmpLoad();
     S.cmpIds = S.cmpIds.filter(function (id) { return cmpOk(S.byId[id]); });
-    var n = S.cmpIds.length, here = /^#\/cmp(\/|$)/.test(location.hash);
+    var n = S.cmpIds.length, here = /^#\/(cmp|learn|multi|unit|admin|ui|checks)(\/|$)/.test(location.hash);
     bar.hidden = !feat('cmp') || !n || here;
     document.body.classList.toggle('hascmpbar', !bar.hidden);
     if (bar.hidden) return;
@@ -1811,7 +1672,7 @@
     cmpLoad();
     var gs = cmpGroups(it);
     S._cg = { it: it, gs: gs };
-    var mix = gs.mixed ? '<p class="notice" style="margin:8px 0">ATC ' + esc(gs.mixed) + ' 內的成分用途不同，不自動列為同類；請用藥師指定群組或自行挑選。</p>' : '';
+    var mix = gs.mixed ? '<p class="notice">ATC ' + esc(gs.mixed) + ' 內的成分用途不同，不自動列為同類；請用藥師指定群組或自行挑選。</p>' : '';
     var h = '<div class="cmpblock" id="cmpBlock"><h3>同類品項比較</h3>';
     if (!gs.length) return h + (mix || '<p class="muted small">沒有可自動列出的同類品項' + (it.atc ? '' : '（此品項尚無 ATC）') + '。</p>') + '<p class="muted small">可以在搜尋結果按「＋比較」自行挑選。</p><p>' + cmpBigBtn(it) + '</p></div>';
     h += '<p class="muted small">按「＋比較」選取，最多 ' + CMP_MAX + ' 個。列在同一組不代表可以互換；換藥前請核對適應症、劑量與病人狀況。' + routeNote(gs.reduce(function (a, g) { return a.concat(g.items); }, [])) + '</p>';
@@ -1887,7 +1748,7 @@
     var need = ids.filter(function (id) { return !S.items[id]; });
     if (need.length && !S._cmpTried) {
       S._cmpTried = true;
-      if (!S._keep) setMain('<h1 class="page">同類比較</h1><p class="loading">載入中…</p>', '同類比較');
+      if (!S._keep) setMain('<h1 class="page">同類比較</h1><div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '同類比較');
       api('items', { ids: need }).then(function (r) { Object.keys(r.items || {}).forEach(function (id) { S.items[id] = r.items[id]; }); viewCmp(idStr, keyStr); })
         .catch(function (e) { setMain('<h1 class="page">同類比較</h1><p class="msg">' + esc(errText(e)) + '</p>', '同類比較'); S._cmpTried = false; });
       return;
@@ -1898,18 +1759,18 @@
     var presets = cmpPresets().filter(function (p) { return p.role === '全部' && !(p.depts || []).length; }), ds = cmpDeptSet();
     var notes = ids.length >= 2 ? cmpCustom().filter(function (g) { return g.note && its.every(function (o) { return cmpMember(g, o); }); }) : [];
 
-    var h = '<div class="cmpv"><h1 class="page">同類比較</h1>' +
-      '<p class="notice" style="margin:0 0 10px">以下文字照試算表原文並列，沒有排名或建議。列在一起不代表可以互換；開立、調劑或給藥前請核對病人狀況與最新仿單。' + routeNote(its) + '</p>';
+    var h = '<div class="cmpv' + (feat('read') && ids.length > 1 ? ' sw' : '') + '" style="--n:' + ids.length + '"><h1 class="page">同類比較</h1>' +
+      '<p class="notice" >以下文字照試算表原文並列，沒有排名或建議。列在一起不代表可以互換；開立、調劑或給藥前請核對病人狀況與最新仿單。' + routeNote(its) + '</p>';
     h += '<div class="cmpitems">' + its.map(function (o) {
-      return '<div class="cmpitem"><a href="#/item/' + encodeURIComponent(o.id) + '">' + esc(o.name) + '</a><div class="rmeta">' + o.codes.map(function (c) { return '<span class="code">' + esc(c) + '</span>'; }).join('') + routeChip(o) + badges(o, true) + '</div>' +
+      return '<div class="cmpitem"><a href="#/item/' + encodeURIComponent(o.id) + '">' + nm(esc(o.name)) + '</a><div class="rmeta">' + o.codes.map(function (c) { return '<span class="code">' + esc(c) + '</span>'; }).join('') + routeChip(o) + badges(o, true) + '</div>' +
         '<button type="button" class="cmpx" data-cmp="' + esc(o.id) + '" data-rm="1" aria-label="' + esc('移出比較：' + o.name) + '">移除</button></div>';
     }).join('') + '</div>';
-    if (ids.length < CMP_MAX) h += '<input class="filterin" style="margin:8px 0 0;width:100%" id="cmpQ" placeholder="' + (ids.length ? '再加一個品項：輸入藥名或代碼' : '輸入藥名或代碼，加入要比較的品項') + '"><ul class="results" id="cmpRes"></ul>';
+    if (ids.length < CMP_MAX) h += '<input class="filterin" id="cmpQ" placeholder="' + (ids.length ? '再加一個品項：輸入藥名或代碼' : '輸入藥名或代碼，加入要比較的品項') + '"><ul class="results" id="cmpRes"></ul>';
     if (ids.length < 2) {
-      setMain(h + '<div class="empty-state" style="margin-top:12px">請選至少 2 個品項。也可以在任一藥品頁的「院內品項」區，從同類清單挑選。</div></div>', '同類比較');
+      setMain(h + '<div class="empty-state mt">請選至少 2 個品項。也可以在任一藥品頁的「院內品項」區，從同類清單挑選。</div></div>', '同類比較');
       return wireCmp(ids, keys);
     }
-    if (!cmpShared(ids)) h += '<p class="notice" style="margin:10px 0 0">這些品項不屬同一分類，適應症與用法可能完全不同。</p>';
+    if (!cmpShared(ids)) h += '<p class="notice">這些品項不屬同一分類，適應症與用法可能完全不同。</p>';
     notes.forEach(function (g) { h += '<div class="field"><header><h3>比較重點｜' + esc(g.name) + '</h3><span class="chip">' + esc(g.type) + '，藥師撰寫</span></header><div class="body">' + esc(g.note) + '</div></div>'; });
     h += '<div class="cmpkeys"><div class="linkrow"><button type="button" class="btn small" data-ckset="role">' + esc(S.role ? S.role + '預設' : '預設項目') + '</button>' + (ds ? '<button type="button" class="btn small" data-ckset="dept">' + esc(ds.label) + '</button>' : '') +
       presets.slice(0, 3).map(function (p, i) { return '<button type="button" class="btn small" data-ckset="p' + i + '">' + esc(p.name) + '</button>'; }).join('') +
@@ -1918,6 +1779,7 @@
       '</div><p class="muted small">自選的項目會記在這台裝置，只記項目名稱。按上方按鈕只套用這一次；按「' + esc(S.role ? S.role + '預設' : '預設項目') + '」清除記住的選擇。</p></details></div>';
 
     var n = ids.length, same = 0;
+    if (feat('read')) h += '<div class="cmphead" role="group" aria-label="比較中的品項">' + its.map(function (o) { return '<div><button type="button"><span>' + nm(esc(o.name)) + '</span></button><button type="button" class="pin" aria-pressed="false" aria-label="' + esc('釘選並排：' + o.name) + '">' + ic('pin') + '</button></div>'; }).join('') + '</div>';
     h += '<section class="ck" style="--n:' + n + '"><h2>標記</h2><div class="ckrow">' + its.map(function (o) {
       var b = S.items[o.id], pg = b && b.f && b.f.preg ? String(b.f.preg).split('\n')[0].slice(0, 40) : '';
       return '<div class="ckcell"><div class="ckname">' + esc(o.name) + '</div><div class="rmeta">' + ((routeChip(o) + badges(o, true) + (pg ? '<span class="chip">懷孕分級 ' + esc(pg) + '</span>' : '')) || '<span class="muted small">沒有特別標記</span>') + '</div></div>';
@@ -1933,7 +1795,7 @@
           var long = p.text.length > 110 || p.text.split('\n').length > 6;
           var segOnly = !p.whole && c.src.some(function (q) { return q.f === p.f && (q.a || q.tag); });
           return (x.parts.length > 1 || p.whole || segOnly ? '<div class="cksrc">' + esc(p.label) + (p.whole ? '｜原文未分段，以下為整欄' : segOnly ? '｜只列原文中標示「' + esc(c.n) + '」的段落' : '') + '</div>' : '') +
-            '<div class="ckbody' + (long ? ' clip' : '') + '">' + esc(p.text) + '</div>' + (long ? '<button type="button" class="ckmore" data-more="1">顯示全文</button>' : '');
+            '<div class="ckbody' + (long ? ' clip' : '') + '">' + codeTx(p.text, p.f) + '</div>' + (long ? '<button type="button" class="ckmore" data-more="1">顯示全文</button>' : '');
         }).join('');
         var fld = (x.parts[0] || c.src[0]).f;
         var tools = '<div class="cktools">' + (x.state === 'held' || x.state === 'sus' ? '' : '<a href="#/item/' + encodeURIComponent(o.id) + '/' + fld + '">看整欄原文</a>') +
@@ -1942,23 +1804,24 @@
         return '<div class="ckcell">' + (hideName ? '' : '<div class="ckname">' + esc(o.name) + '</div>') + body + tools + '</div>';
       };
       if (allSame) { same++; h += '<section class="ck same" data-k="' + k + '"><details><summary><h2>' + esc(c.n) + '</h2><span class="chip ok">' + n + ' 個品項內容相同</span></summary><div class="ckrow one">' + cellHtml(its[0], cells[0], true) + '</div></details></section>'; }
-      else h += '<section class="ck" data-k="' + k + '" style="--n:' + n + '"><h2>' + esc(c.n) + (k === 'similar' && keys.indexOf('similar') < 0 ? ' <span class="muted small">｜藥師撰寫的原文，互換限制與換算以這段為準</span>' : '') + '</h2><div class="ckrow">' + its.map(function (o, i) { return cellHtml(o, cells[i]); }).join('') + '</div></section>';
+      else h += '<section class="ck s-' + secOf(c.src[0].f) + '" data-k="' + k + '" style="--n:' + n + '"><h2>' + ic(secOf(c.src[0].f)) + ' ' + esc(c.n) + (k === 'similar' && keys.indexOf('similar') < 0 ? ' <span class="muted small">｜藥師撰寫的原文，互換限制與換算以這段為準</span>' : '') + '</h2><div class="ckrow">' + its.map(function (o, i) { return cellHtml(o, cells[i]); }).join('') + '</div></section>';
     });
     if (none.length) h += '<section class="ck none"><h2>所選品項皆無此項資料</h2><ul class="plain">' + none.map(function (x) {
       var tx = x.cells.map(function (y) { return y.state === 'na' ? y.text : ckStateText(y.state, x.c); }), one = tx.every(function (t) { return t === tx[0]; });
       var stop = x.c.k === 'periop' && keys.indexOf('stop') < 0 && its.some(function (o) { return ckCell(o, ckGet('stop')).state === 'ok'; });
       return '<li><div><b>' + esc(x.c.n) + '</b>：' + (one ? esc(tx[0]) : its.map(function (o, i) { return esc(o.name) + '－' + esc(tx[i]); }).join('；')) + (stop ? ' <button type="button" class="btn small" data-ckadd="stop">改看「停藥」</button>' : '') + '</div></li>';
     }).join('') + '</ul></section>';
-    h += '<div class="linkrow" style="margin-top:14px"><button type="button" class="btn" id="cmpCopy">複製比較結果</button><button type="button" class="btn" id="cmpShare">複製分享連結</button><button type="button" class="btn" id="cmpPrint">列印</button></div>' +
+    h += '<div class="linkrow mt"><button type="button" class="btn" id="cmpCopy">複製比較結果</button><button type="button" class="btn" id="cmpShare">複製分享連結</button><button type="button" class="btn" id="cmpPrint">列印</button></div>' +
       '<p class="muted small">資料版本 ' + esc(S.version) + '。分享連結只含處置代碼與項目，對方須登入才看得到內容。</p></div>';
     setMain(h, '同類比較');
-    wireCmp(ids, keys);
+    wireCmp(ids, keys); cmpSwipe();
     var sig = ids.join() + '|' + keys.join();
     if (!S._keep && S._cmpSig !== sig) {
       S._cmpSig = sig;
       track(its[0].codes[0], 'cmpn');
       its.forEach(function (o, i) { track(o.codes[0], 'cmp'); its.slice(i + 1).forEach(function (p) { track(o.codes[0], 'cw:' + p.codes[0]); }); });
       keys.forEach(function (k) { track(its[0].codes[0], 'ck:' + k); });
+      none.forEach(function (x) { track(its[0].codes[0], 'nil:' + x.c.k); });
     }
   }
 
@@ -1982,7 +1845,7 @@
       if (v.length < 2) { $('#cmpRes').innerHTML = ''; return; }
       $('#cmpRes').innerHTML = search(v).hits.filter(function (x) { return cmpOk(x.it) && ids.indexOf(x.it.id) < 0; }).slice(0, 8).map(function (x) {
         return '<li class="result"><a href="#" data-cadd="' + esc(x.it.id) + '"><div class="rname">' + esc(x.it.name) + '</div><div class="rmeta">' + x.it.codes.map(function (c) { return '<span class="code">' + esc(c) + '</span>'; }).join('') + badges(x.it, true) + '</div></a></li>';
-      }).join('') || '<li class="muted small" style="padding:8px">找不到符合的品項</li>';
+      }).join('') || '<li class="muted small pad">找不到符合的品項</li>';
       $$('[data-cadd]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); location.hash = cmpHref(ids.concat([a.dataset.cadd]), keys); }; });
     };
     $$('.cmpv [data-rm]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var rest = ids.filter(function (x) { return x !== b.dataset.cmp; }); S.cmpIds = rest; cmpSave(); location.hash = rest.length ? cmpHref(rest, keys) : '#/cmp'; if (!rest.length) route(); }; });
@@ -2031,93 +1894,393 @@
     e.preventDefault(); e.stopPropagation(); cmpToggle(b.dataset.cmp);
   });
 
-  /* ---------- 同類比較：管理頁（群組、預設、使用統計） ---------- */
-  function cmpAdminHtml(c) {
-    var link = function (x) { return (x.id ? '<a href="#/item/' + encodeURIComponent(x.id) + '">' + esc(x.name) + '</a> ' : '') + '<span class="code">' + esc(x.code) + '</span>（' + x.n + ' 次）' + (x.noSim ? ' <span class="chip warn">類似產品欄空白</span>' : ''); };
-    var ul = function (arr, fn) { return '<ul class="plain">' + arr.map(function (x) { return '<li>' + fn(x) + '</li>'; }).join('') + '</ul>'; };
-    return '<h2 class="sec">同類比較</h2><p>近 90 天比較 ' + c.total + ' 次。使用中品項有 ' + c.noSim + ' 個的類似產品欄空白，這些品項只會列出 ATC 自動分類的同類。</p>' +
-      (c.write.length ? '<details open><summary>建議優先撰寫類似產品欄（常被比較但空白，' + c.write.length + ' 個）</summary>' + ul(c.write, link) + '</details>' : '') +
-      (c.top.length ? '<details><summary>最常被比較的品項</summary>' + ul(c.top, link) + '</details>' : '') +
-      (c.pairs.length ? '<details><summary>最常一起比的組合</summary>' + ul(c.pairs, function (x) { return esc(x.k) + '（' + x.n + ' 次）'; }) + '</details>' : '') +
-      (c.keys.length ? '<p class="small">最常選的項目：' + c.keys.map(function (x) { return esc((ckGet(x.k) || { n: x.k }).n) + ' ' + x.n; }).join('、') + '</p>' : '') +
-      '<h3>自訂群組（' + c.groups.length + '）</h3><p class="muted small">用在跨 ATC 分類、但臨床上會一起考慮的品項。比較重點由藥師撰寫，會顯示在比較畫面最上方。也可以直接編輯控制台「比較群組」分頁。</p>' +
-      (c.groups.length ? c.groups.map(function (g) {
-        return '<div class="featrow"><div><b>' + esc(g.name) + '</b> <span class="chip">' + esc(g.type) + '</span>' + (g.status === '停用' ? ' <span class="chip stop">停用</span>' : '') + '<div class="muted small">對到 ' + g.n + ' 個品項' + (g.hasNote ? '；有比較重點' : '；尚未寫比較重點') + (g.unknown.length ? '；<b>對不到：' + esc(g.unknown.join('、')) + '</b>' : '') + '</div></div>' +
-          '<div class="linkrow"><button type="button" class="btn small" data-cgst="' + esc(g.name) + '" data-val="' + (g.status === '停用' ? '啟用' : '停用') + '">' + (g.status === '停用' ? '啟用' : '停用') + '</button></div></div>';
-      }).join('') : '<p class="muted">尚未建立。</p>') +
-      '<details class="cmpadm"><summary>新增群組</summary><form class="form" id="cgForm"><label for="cgName">群組名稱</label><input id="cgName" maxlength="40" required placeholder="例如：口服抗凝血劑">' +
-      '<label for="cgType">類型</label><select id="cgType">' + c.types.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') + '</select>' +
-      '<p class="hint">「可替換」會顯示在畫面上，請確認這些品項在適當條件下確實可以互相替代。</p>' +
-      '<label for="cgMem">成員（院內處置代碼或 ATC 前綴，以、分隔）</label><input id="cgMem" required placeholder="例如：WARF1、B01AF">' +
-      '<label for="cgNote">比較重點（選填，藥師撰寫）</label><textarea id="cgNote" maxlength="800" placeholder="選擇這些藥品時最需要看的差異；請附依據"></textarea>' +
-      '<div class="actions"><button class="btn primary" type="submit">新增</button></div></form></details>' +
-      '<h3>項目預設（' + c.presets.length + '）</h3><p class="muted small">在控制台「比較項目」分頁編輯。可用的項目名稱：' + esc(c.keyNames.join('、')) + '；其他標籤寫「標籤：名稱」。</p>' +
-      ul(c.presets, function (p) { return esc(p.name) + '｜' + esc(p.role) + (p.depts && p.depts.length ? '｜' + esc(p.depts.join('、')) : '') + '｜' + p.n + ' 項' + (p.on ? '' : ' <span class="chip stop">未啟用</span>') + (p.bad.length ? ' <span class="chip warn">不認得：' + esc(p.bad.join('、')) + '</span>' : ''); });
+  /* =========================================================
+   * 2.0：圖示、量測、答案卡、快速查詢、代碼預覽、視圖、段落地圖、多藥同看
+   * 內容一律取自手冊原文；不改寫、不排名、不推薦
+   * ========================================================= */
+  var IC = {
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.500Z"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    dose: '<path d="M4.8 19.200a4.5 4.5 0 0 1 0-6.400l8-8a4.5 4.5 0 0 1 6.4 6.400l-8 8a4.5 4.5 0 0 1-6.4 0ZM8.8 8.800l6.4 6.4"/>', safety: '<path d="M12 3 5 6v5.500c0 4.3 2.9 7.7 7 9.5 4.1-1.8 7-5.2 7-9.500V6l-7-3ZM12 8.500v4M12 15.800v.1"/>',
+    admin: '<path d="m18 3 3 3M19.5 4.5 16 8M9 6l9 9M16.5 13.5 9.5 20.500H3.500V14.500l7-7M12 10l-2.5 2.500M9 13l-2.5 2.5"/>', patient: '<path d="M4 5h16v11H11l-5 4v-4H4V5ZM8 9h8M8 12h5"/>',
+    info: '<path d="M6 3h8l4 4v14H6V3ZM14 3v4h4M9 12h6M9 16h6"/>', items: '<path d="M4 8l8-4 8 4v8l-8 4-8-4V8ZM4 8l8 4 8-4M12 12v8"/>',
+    star: '<path d="m12 4 2.4 5.1 5.6.700-4.1 3.8 1.1 5.500L12 16.4 7 19.100l1.1-5.500L4 9.800l5.6-.700L12 4Z"/>', dept: '<path d="M4 20V8l8-4 8 4v12M9 20v-5h6v5M9 10h.1M15 10h.1"/>', clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    cmp: '<path d="M4 5h6v14H4zM14 5h6v14h-6z"/>', multi: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>', map: '<path d="M4 4h9v9H4zM16 4h4v5h-4zM16 12h4v8h-4zM4 16h9v4H4z"/>', learn: '<path d="M7 7V4h13v12h-3M4 8h13v12H4zM8 13h5"/>',
+    report: '<path d="M5 20V11M10 20V5M15 20v-7M20 20V8"/>', bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16ZM10 20.500h4"/>', gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', out: '<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>',
+    x: '<path d="m6 6 12 12M18 6 6 18"/>', go: '<path d="m9 6 6 6-6 6"/>', pin: '<path d="M9 4h6l-1 6 3 3H7l3-3-1-6ZM12 13v7"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20c1.2-3.6 4-5 7.5-5s6.3 1.4 7.5 5"/>', flag: '<path d="M6 21V4M6 5h12l-2.5 4L18 13H6"/>', list: '<path d="M5 6h6M5 12h14M5 18h10"/>'
+  };
+  function ic(n) { return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + (IC[n] || '') + '</svg>'; }
+  function secOf(f) { return FIELD_SEC[f] || 'info'; }
+
+  /* ---------- 量測：只記區間與功能名稱，不含帳號、品項或輸入內容 ---------- */
+  function ui(name) { S.events.push({ c: '', f: 'ui:' + name }); }
+  var PB = [50, 100, 200, 300, 500, 1000, 1500, 2500, 4000, 6000, 10000, 99999];
+  function pf(k, v) { for (var i = 0; i < PB.length; i++) if (v <= PB[i]) { S.events.push({ c: '', f: 'pf:' + k + ':' + PB[i] }); return; } }
+  var PV = { inp: 0, cls: 0, lcp: 0 };
+  (function () {
+    if (!window.PerformanceObserver) return;
+    var ob = function (t, fn, o) { try { new PerformanceObserver(function (l) { l.getEntries().forEach(fn); }).observe(Object.assign({ type: t, buffered: true }, o || {})); } catch (e) {} };
+    ob('event', function (e) { if (e.interactionId && e.duration > PV.inp) PV.inp = e.duration; }, { durationThreshold: 40 });
+    ob('layout-shift', function (e) { if (!e.hadRecentInput) PV.cls += e.value; });
+    ob('largest-contentful-paint', function (e) { PV.lcp = e.startTime; });
+  })();
+  function pfFlush() {
+    if (!S.session || S._pfDone) return;
+    if (PV.lcp) { pf('lcp', PV.lcp); PV.lcp = 0; }
+    if (PV.inp) { pf('inp', PV.inp); PV.inp = 0; }
+    if (!S._pfCls) { S._pfCls = 1; pf('cls', Math.round(PV.cls * 1000)); }
   }
-  /* ---------- 管理頁：科別範圍檢查、ATC 待補、比較統計（在瀏覽器即時計算，不寫試算表） ---------- */
-  function deptCheckHtml(rows) {
-    var live = S.index.filter(isLive), by = {}, noAtc = live.filter(function (it) { return !it.atc; }), old = live.filter(function (it) { return /^L01X[CE]/.test(it.atc || ''); });
-    rows.forEach(function (r) { by[r.name] = r; });
-    var link = function (it) { return '<a href="#/item/' + encodeURIComponent(it.id) + '">' + esc(it.name) + '</a> <span class="code">' + esc(it.codes.join('、')) + '</span>'; };
-    var issue = 0;
-    var body = (S.boot.depts || []).map(function (d) {
-      var r = by[d.name] || { bad: [] }, n = live.filter(function (it) { return deptMatch(d, it); }).length;
-      var empty = hasRange(d) ? d.atc.filter(function (p) { return !live.some(function (it) { return it.atc && it.atc.indexOf(p) === 0; }); }) : [];
-      var pinBad = (d.pin || []).filter(function (c) { return !(S.byCode[norm(c)] || []).length; });
-      var mb = hasRange(d) ? noAtc.filter(function (it) { return kwMatch(d, it); }).length : 0;
-      var diff = r.cur !== undefined && r.prev !== undefined && r.cur !== r.prev ? '；上次同步 ' + (r.cur > r.prev ? '＋' : '－') + Math.abs(r.cur - r.prev) : '';
-      if (empty.length || r.bad.length || pinBad.length) issue++;
-      return '<div class="dchk"><a href="#/dept/' + encodeURIComponent(d.name) + '"><b>' + esc(d.name) + '</b></a> ' + n + ' 項' + diff + '<div class="muted small">' + (d.via ? '沿用「' + esc(d.via) + '」；' : '') + (hasRange(d) ? 'ATC 範圍' : d.kw.indexOf('全部') >= 0 ? '全院品項' : d.kw.length ? '關鍵字' : '未設範圍') + (mb ? '；尚未編 ATC、可能屬於本科 ' + mb + ' 項' : '') + '</div>' +
-        (r.bad.length ? '<div class="small"><b class="bad">看不懂的寫法：' + esc(r.bad.join('、')) + '</b></div>' : '') + (empty.length ? '<div class="small"><b class="bad">沒有品項的前綴：' + esc(empty.join('、')) + '</b></div>' : '') + (pinBad.length ? '<div class="small"><b class="bad">置頂代碼不在手冊：' + esc(pinBad.join('、')) + '</b></div>' : '') + '</div>';
-    }).join('');
-    return '<h2 class="sec">科別範圍檢查</h2><p>' + (S.boot.depts || []).length + ' 個科別與場域，' + issue + ' 個需要看；尚未編 ATC ' + noAtc.length + ' 項' + (old.length ? '；使用已廢止前綴（L01XC、L01XE）' + old.length + ' 項' : '') + '。</p>' +
-      '<p class="muted small">範圍寫法（控制台〈科別與場域〉H 欄）：前綴 1–7 碼，以、分隔；「－M03A」排除；「條件：兒童劑量」列出有兒童劑量段落的品項；「沿用：骨科」與該科相同；「@組名」引用〈ATC 共用組〉分頁。</p>' +
-      '<details id="deptChk"><summary>逐科檢查</summary>' + body + '</details>' +
-      (noAtc.length ? '<details><summary>尚未編 ATC（' + noAtc.length + '）</summary><ul class="plain">' + noAtc.map(function (it) { return '<li>' + link(it) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (old.length ? '<details><summary>使用已廢止前綴（' + old.length + '）</summary><ul class="plain">' + old.map(function (it) { return '<li>' + link(it) + ' ' + esc(it.atc) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (feat('cmp') ? '<h3>比較資料的完整度</h3><p><button type="button" class="btn small" id="btnCmpStat">計算</button> <span class="muted small">各比較項目有資料的比率，以及各科品項的比較對象從哪裡來。</span></p><div id="cmpStat"></div>' : '');
+  document.addEventListener('visibilitychange', function () { if (document.hidden) pfFlush(); }, true);
+
+  /* ---------- 依主題取原文段落（與比較畫面同一套規則） ---------- */
+  function ckOf(field, seg) {
+    seg = seg || '';
+    if (field === 'adj') return /腎|renal/i.test(seg) ? CK_BY.renal : /肝|hepatic/i.test(seg) ? CK_BY.liver : ckWhole('adj');
+    if (field === 'dose' && /child|ped|兒/i.test(seg)) return CK_BY.peds;
+    if (field === 'dose' && /max|最大/i.test(seg)) return CK_BY.max;
+    if (field === 'dose' && /older|高齡/i.test(seg)) return CK_BY.older;
+    if (field === 'nurse' && seg) { var t = CK.filter(function (c) { return c.src.length === 1 && c.src[0].tag && (c.n === seg || c.src[0].tag.test(seg)); })[0]; return seg === '高齡' ? CK_BY.older : t || ckGet('tag_' + seg) || CK_BY.nurse; }
+    if (field === 'pregtxt') return CK_BY.preg;
+    return CK_BY[field] && CK_BY[field].src[0].f === field && !CK_BY[field].src[0].tag && !CK_BY[field].src[0].a ? CK_BY[field] : ckWhole(field);
   }
-  function wireDeptCheck(t) {
-    var b = $('#btnCmpStat'); if (!b) return;
-    b.onclick = function () {
-      b.disabled = true; b.textContent = '計算中…';
-      setTimeout(function () { $('#cmpStat').innerHTML = cmpStatHtml((t.cmp && t.cmp.used) || {}); b.disabled = false; b.textContent = '重新計算'; }, 30);
-    };
-  }
-  function cmpStatHtml(used) {
-    var live = S.index.filter(function (it) { return isLive(it) && S.items[it.id]; }), pc = function (a, n) { return n ? Math.round(100 * a / n) + '%' : '—'; };
-    var ut = Object.keys(used).reduce(function (a, k) { return a + (S.byId[k] ? used[k] : 0); }, 0);
-    var rows = CK.map(function (c) {
-      var n = 0, na = 0, un = 0;
-      live.forEach(function (it) { var s = ckCell(it, c).state; if (s === 'ok') n++; else if (s === 'na') na++; if (used[it.id] && s !== 'ok' && s !== 'na') un += used[it.id]; });
-      return { c: c, n: n, na: na, un: un };
-    }).sort(function (a, b) { return a.n - b.n; });
-    var src = {}; live.forEach(function (it) { var g = cmpGroups(it), k = g.some(function (x) { return x.src === 'sim' || x.src === 'grp'; }) ? 'ph' : g.some(function (x) { return x.src === 'atc'; }) ? 'atc' : g.length ? 'same' : 'none'; src[it.id] = k; });
-    var ds = (S.boot.depts || []).filter(function (d) { return d.type === '科別' && hasRange(d); }).map(function (d) {
-      var o = { n: 0, ph: 0, atc: 0, same: 0, none: 0 }; live.forEach(function (it) { if (deptMatch(d, it)) { o.n++; o[src[it.id]]++; } }); return { d: d.name, o: o };
-    }).sort(function (a, b) { return a.o.ph / Math.max(a.o.n, 1) - b.o.ph / Math.max(b.o.n, 1); });
-    return '<p class="muted small">分母為已載入的使用中品項 ' + live.length + ' 項；「被比較時空白」以近 90 天的比較次數加權（' + ut + ' 次）。</p><div class="tscroll"><table class="t"><thead><tr><th>比較項目</th><th>有資料</th><th>不適用</th><th>被比較時空白</th></tr></thead><tbody>' +
-      rows.map(function (r) { return '<tr><td>' + esc(r.c.n) + '</td><td>' + r.n + '（' + pc(r.n, live.length) + '）</td><td>' + (r.na || '') + '</td><td>' + pc(r.un, ut) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
-      '<div class="tscroll"><table class="t"><thead><tr><th>科別</th><th>項數</th><th>藥師撰寫或指定</th><th>只靠 ATC</th><th>只有同成分</th><th>無</th></tr></thead><tbody>' +
-      ds.map(function (x) { var o = x.o; return '<tr><td>' + esc(x.d) + '</td><td>' + o.n + '</td><td>' + pc(o.ph, o.n) + '</td><td>' + pc(o.atc, o.n) + '</td><td>' + pc(o.same, o.n) + '</td><td>' + pc(o.none, o.n) + '</td></tr>'; }).join('') + '</tbody></table></div>';
-  }
-  function wireCmpAdmin(t) {
-    wireDeptCheck(t);
-    if (!t.cmp) return;
-    $$('[data-cgst]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('admin_cmp', { op: 'status', name: b.dataset.cgst, value: b.dataset.val }).then(afterAdmin).catch(function (e) { b.disabled = false; toast(errText(e)); }); }; });
-    var fm = $('#cgForm'); if (!fm) return;
-    fm.onsubmit = function (e) {
-      e.preventDefault();
-      var mem = $('#cgMem').value.split(/[、,，;；\s]+/).filter(String);
-      var bad = mem.filter(function (m) { return !S.index.some(function (o) { return o.codes.indexOf(m) >= 0 || (/^[A-Z]\d{2}([A-Z]([A-Z](\d{2})?)?)?$/.test(m) && !!o.atc && o.atc.indexOf(m) === 0); }); });
-      if (bad.length) return toast('對不到品項：' + bad.join('、'));
-      if ($('#cgType').value === '可替換' && !confirmBox('類型選「可替換」會顯示在比較畫面上。確定這些品項在適當條件下可以互相替代？')) return;
-      var btn = $('button[type=submit]', fm); btn.disabled = true;
-      api('admin_cmp', { op: 'add', name: $('#cgName').value, type: $('#cgType').value, members: mem.join('、'), note: $('#cgNote').value }).then(afterAdmin).catch(function (e2) { btn.disabled = false; toast(errText(e2)); });
-    };
+  function ckWhole(f) { return { k: 'f_' + f, n: F[f] || f, src: [{ f: f }] }; }
+  function ckAny(k) { var m = /^f_([a-z_]+)$/.exec(k || ''); return m ? (F[m[1]] ? ckWhole(m[1]) : null) : ckGet(k); }
+  function needItems(ids) {
+    var miss = ids.filter(function (id) { return S.byId[id] && !S.items[id]; });
+    if (!miss.length) return Promise.resolve();
+    return api('items', { ids: miss }).then(function (r) { Object.keys(r.items || {}).forEach(function (id) { S.items[id] = r.items[id]; }); });
   }
 
+  /* ---------- 內文裡的院內代碼：可點看品名；文字與原文一字不差 ---------- */
+  var CODE_F = { similar: 1, compat: 1, note: 1, nurse: 1, tube: 1, ddi: 1 };
+  function codeTx(t, k) {
+    if (!feat('ask') || !CODE_F[k]) return esc(t);
+    var ok = {}; simTokens(t).forEach(function (c) { if ((/[.\d]/.test(c) || k === 'similar') && (S.byCode[norm(c)] || []).some(function (o) { return o.codes.indexOf(c) >= 0; })) ok[c] = 1; });
+    if (!Object.keys(ok).length) return esc(t);
+    var out = '', p = 0, re = /[.0-9A-Za-z][0-9A-Za-z.+\-]*/g, m;
+    while ((m = re.exec(t))) {
+      var c = m[0].replace(/[.\-]+$/, ''); if (!ok[c]) continue;
+      out += esc(t.slice(p, m.index)) + '<button type="button" class="cdl" data-code="' + esc(c) + '">' + esc(c) + '</button>'; p = m.index + c.length;
+    }
+    return out + esc(t.slice(p));
+  }
+  function closePop() { var p = $('.pop'); if (p) { var b = p._b; p.remove(); if (b && b.isConnected) b.setAttribute('aria-expanded', 'false'); } }
+  function openPop(b) {
+    closePop();
+    var c = b.dataset.code, l = (S.byCode[norm(c)] || []).filter(function (o) { return o.codes.indexOf(c) >= 0; });
+    if (!l.length) return;
+    var p = document.createElement('div'); p.className = 'pop'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', '代碼 ' + c);
+    p.innerHTML = l.slice(0, 3).map(function (o) { return '<div class="rname">' + esc(o.name) + '</div><div class="rmeta">' + o.codes.map(function (x) { return '<span class="code">' + esc(x) + '</span>'; }).join('') + routeChip(o) + badges(o, true) + '</div><div class="linkrow"><a class="btn small" href="#/item/' + encodeURIComponent(o.id) + '">開啟藥品頁</a>' + cmpBtn(o) + '</div>'; }).join('');
+    p._b = b; document.body.appendChild(p); b.setAttribute('aria-expanded', 'true');
+    var r = b.getBoundingClientRect(), w = p.offsetWidth, below = r.bottom + 8 + p.offsetHeight < window.innerHeight - 64;
+    p.style.left = Math.max(16, Math.min(r.left, document.documentElement.clientWidth - w - 16)) + 'px';
+    p.style.top = (window.scrollY + (below ? r.bottom + 8 : Math.max(72, r.top - p.offsetHeight - 8))) + 'px';
+    var a = $('a', p); if (a) a.focus({ preventScroll: true });
+    ui('code');
+  }
+
+  /* ---------- 答案卡 ---------- */
+  function ansGroups(hits) {
+    var l = hits.filter(function (h) { return h.it.status !== '已停用' && cmpOk(h.it) && (/^(代碼|名稱|中文名|別名)$/.test(h.why)); });
+    if (!l.length) return [];
+    var top = l[0].s >= 1000 ? 1000 : l[0].s >= 300 ? 300 : 0;
+    var by = {}, order = [];
+    l.filter(function (h) { return h.s >= top; }).forEach(function (h) { var k = h.it.ingKey ? h.it.ingKey : h.it.id; if (!by[k]) { by[k] = []; order.push(k); } by[k].push(h.it); });
+    /* 「vancomycin hcl」與「vancomycin hcl powder for injection」視為同一成分 */
+    order.slice().sort(function (a, b) { return b.length - a.length; }).forEach(function (k) { var p = order.filter(function (x) { return x !== k && by[x] && k.indexOf(x + ' ') === 0; })[0]; if (p) { by[p] = by[p].concat(by[k]); delete by[k]; } });
+    return order.filter(function (k) { return by[k]; }).map(function (k) { return by[k]; });
+  }
+  /* 不同成分，或同成分不同途徑，都先讓使用者選，不自動代選 */
+  function ansPicks(gs) {
+    var out = []; gs.forEach(function (g) { var rt = {}; g.forEach(function (o) { var r = routeOf(o).r || '途徑未標示'; if (!rt[r]) { rt[r] = 1; out.push({ it: o, r: r }); } }); }); return out;
+  }
+  function ansBody(it, ck) {
+    var x = ckCell(it, ck);
+    if (x.state === 'wait') return { x: x, h: '<p class="atext loading">載入中…</p>' };
+    if (x.state !== 'ok' && x.state !== 'na') return { x: x, h: '<div class="atext muted">' + esc(ckStateText(x.state, ck)) + '</div>' };
+    return { x: x, h: x.parts.map(function (p) {
+      var long = p.text.length > 150 || p.text.split('\n').length > 6;
+      return '<div class="atext">' + (x.parts.length > 1 || p.whole ? '<div class="cksrc">' + esc(p.label) + (p.whole ? '｜原文未分段，以下為整欄' : '') + '</div>' : '') + '<div class="ckbody' + (long ? ' clip' : '') + '">' + codeTx(p.text, p.f) + '</div>' + (long ? '<button type="button" class="ckmore" data-more="1">顯示全文</button>' : '') + '</div>';
+    }).join('') };
+  }
+  function fuText(it, f) { var b = S.items[it.id], d = b && b.fu && b.fu[f]; return d ? '修正 ' + d : ''; }
+  function ansCard(gs, intent, sel, inPal) {
+    var ck = ckOf(intent.field, intent.seg), sec = secOf(ck.src[0].f);
+    var pk = sel ? [] : ansPicks(gs);
+    if (pk.length > 1) {
+      return '<section class="ans s-' + sec + '"><header><span class="band">' + ic(sec) + esc(ck.n) + '</span><h2>' + (gs.length > 1 ? '有 ' + gs.length + ' 個藥符合，先選一個' : '同成分有不同途徑，先選一個') + '</h2></header><div class="pick">' + pk.slice(0, 8).map(function (x) { return '<button type="button" class="btn small" data-apick="' + esc(x.it.id) + '">' + esc(x.it.name.replace(/(\s|）)\d.*$/, '$1').trim().slice(0, 48)) + '｜' + esc(x.r) + '</button>'; }).join('') + '</div><footer>' + (pk.length > 8 ? '只列前 8 個；多打幾個字可以縮小範圍。' : '') + '</footer></section>';
+    }
+    var it = (sel && S.byId[sel]) || gs[0][0], g = gs.filter(function (x) { return x.indexOf(it) >= 0; })[0] || [it], b = ansBody(it, ck), f = (b.x.parts[0] || ck.src[0]).f, seg = intent.seg || '';
+    return '<section class="ans s-' + sec + '" data-ans="' + esc(it.id) + '" data-ck="' + esc(ck.k) + '"><header><span class="band">' + ic(sec) + esc(ck.n) + '</span><h2>' + esc(it.name) + '</h2><div class="rmeta">' + it.codes.map(function (c) { return '<span class="code">' + esc(c) + '</span>'; }).join('') + routeChip(it) + badges(it, true) + '</div></header>' +
+      (g.length > 1 ? '<div class="specs" role="group" aria-label="同成分其他規格">' + g.slice(0, 8).map(function (o) { return '<button type="button" class="btn small' + (o === it ? ' on' : '') + '" aria-pressed="' + (o === it) + '" data-apick="' + esc(o.id) + '">' + esc([o.codes[0], [routeOf(o).r, (o.name.match(/\d[\d.,]*\s*(?:mg|mcg|g|units?|IU|mL|%)(?:\s*\/\s*[\d.]*\s*\w+)?/i) || [''])[0]].filter(String).join(' ')].filter(String).join('｜')) + '</button>'; }).join('') + '</div>' : '') +
+      b.h + '<footer><a href="#/item/' + encodeURIComponent(it.id) + '/' + f + (seg ? '/' + encodeURIComponent(seg) : '') + '">' + (inPal ? '開啟這一段' : '看整欄原文') + '</a>' + (learnOn() && b.x.state === 'ok' ? '<button type="button" class="lk" data-ladd="' + esc(it.codes[0]) + '|' + esc(ck.k) + '">加入複習</button>' : '') +
+      '<span>手冊「' + esc(F[f] || f) + '」欄原文' + (fuText(it, f) ? '｜' + esc(fuText(it, f)) : '') + '</span></footer></section>';
+  }
+  function ansSeen(it, ck, state) {
+    var sig = it.id + ck.k; if (S._ansSig === sig) return; S._ansSig = sig;
+    ui('ask'); track(it.codes[0], ck.src[0].f); if (state === 'empty' || state === 'noseg') track(it.codes[0], 'nil:' + ck.k);
+    seenSeg(it, ck);
+  }
+  function wireAns(box, redraw) {
+    $$('[data-apick]', box).forEach(function (b) { b.onclick = function () { redraw(b.dataset.apick); }; });
+    $$('[data-more]', box).forEach(function (b) { var bx = b.previousElementSibling; if (bx && bx.scrollHeight <= bx.clientHeight + 2) { bx.classList.remove('clip'); b.hidden = true; } b.onclick = function () { var on = bx.classList.toggle('clip'); b.textContent = on ? '顯示全文' : '收合'; }; });
+  }
+  /* 搜尋頁最上方的答案卡 */
+  function drawAns(box, gs, intent, sel) {
+    if (!box || !gs.length) return;
+    box.innerHTML = ansCard(gs, intent, sel);
+    wireAns(box, function (id) { drawAns(box, gs, intent, id); });
+    var a = $('[data-ans]', box); if (!a) return;
+    var it = S.byId[a.dataset.ans], ck = ckOf(intent.field, intent.seg);
+    if (!S.items[it.id]) return void needItems([it.id]).then(function () { if (S.items[it.id] && box.isConnected) drawAns(box, gs, intent, it.id); }).catch(function (e) { toast(errText(e)); });
+    ansSeen(it, ck, ckCell(it, ck).state);
+  }
+
+  /* ---------- 快速查詢視窗：Ctrl＋K、「/」、點搜尋框 ---------- */
+  function cmds() {
+    var l = [['同類比較', '#/cmp', 'cmp', feat('cmp')], ['多藥同看', '#/multi', 'multi', feat('read')], ['藥品地圖', '#/map', 'map', feat('map')], ['今日複習', '#/learn', 'learn', learnOn()], ['單位月報', '#/unit', 'report', feat('map')], ['我的常用藥', '#/fav', 'star', !S.shared], ['依常見問題、科別或場域', '#/browse', 'dept', true], ['異動公告', '#/changes', 'bell', true], ['我的回報', '#/myreports', 'flag', true], ['資料完整度', '#/checks', 'list', S.role === '藥師' || S.boot.user.isAdmin], ['管理', '#/admin', 'gear', S.boot.user.isAdmin]];
+    return l.filter(function (x) { return x[3]; });
+  }
+  function openPal(v) {
+    if ($('.pal') || !S.boot) return;
+    var back = document.activeElement, p = document.createElement('div'); p.className = 'pal';
+    p.innerHTML = '<div class="palbox" role="dialog" aria-modal="true" aria-label="快速查詢"><form class="palin" autocomplete="off">' + ic('search') + '<label class="sr" for="pq">查藥品、段落、科別或功能</label><input id="pq" type="search" role="combobox" aria-expanded="true" aria-controls="pls" aria-autocomplete="list" enterkeyhint="search" spellcheck="false" placeholder="藥名、代碼；加「腎」「懷孕」直接看段落"><button type="button" class="icon" data-pclose aria-label="關閉">' + ic('x') + '</button></form><div class="palls" id="pls" tabindex="-1" role="listbox" aria-label="結果"></div></div>';
+    document.body.appendChild(p); document.body.style.overflow = 'hidden';
+    var q = $('#pq'), box = $('#pls'), act = 0, sel = '', tm;
+    q.value = v || ''; q.focus(); ui('pal');
+    var close = function () { clearTimeout(tm); p.remove(); document.body.style.overflow = ''; if (back && back.focus && back.id !== 'q') back.focus({ preventScroll: true }); };
+    S._palClose = close;
+    var rows = [], add = function (href, icon, html, extra) { rows.push(1); return '<a class="pr" role="option" id="pr' + (rows.length - 1) + '" href="' + href + '" tabindex="-1">' + ic(icon) + '<span class="pn">' + html + '</span>' + (extra || '') + '</a>'; };
+    var itRow = function (it, qq, lens) { return add('#/item/' + encodeURIComponent(it.id) + (lens ? '/' + lens.field + '/' + encodeURIComponent(lens.seg || '') : ''), 'dose', hl(it.name, qq), '<span class="rmeta"><span class="code">' + esc(it.codes[0]) + '</span>' + (it.hi === 'Y' ? '<span class="chip hi">高警訊</span>' : '') + (it.status === '暫時缺藥' ? '<span class="chip warn">缺藥</span>' : '') + '</span>'); };
+    var mark = function () { $$('.pr', box).forEach(function (a, i) { a.classList.toggle('on', i === act); a.setAttribute('aria-selected', String(i === act)); if (i === act) { q.setAttribute('aria-activedescendant', a.id); a.scrollIntoView({ block: 'nearest' }); } }); };
+    var draw = function () {
+      rows = []; act = 0; var raw = q.value.trim(), h = '';
+      if (!raw) {
+        var pick = function (t, l) { l = l.filter(function (it, i, a) { return it && cmpOk(it) && a.indexOf(it) === i; }).slice(0, 5); return l.length ? '<h3>' + t + '</h3>' + l.map(function (it) { return itRow(it); }).join('') : ''; };
+        if (learnOn() && dueN()) h += '<h3>今天</h3>' + add('#/learn/go', 'learn', '今日複習', '<span class="chip">' + dueN() + ' 張到期</span>');
+        if (!S.shared) h += pick('最近查過', S.recent.map(function (id) { return S.byId[id]; })) + pick('我的常用藥', S.fav.map(function (c) { return (S.byCode[norm(c)] || [])[0]; }));
+        var u = S.place || (S.boot.user.profile && S.boot.user.profile.unit); h += pick('本單位常查', ((S.boot.unitTop || {})[u] || []).map(function (id) { return S.byId[id]; }));
+        h += '<h3>功能</h3>' + cmds().map(function (c) { return add(c[1], c[2], esc(c[0])); }).join('');
+      } else {
+        var pr = parseQuery(raw), r = search(pr.q), live = r.hits.filter(function (x) { return x.it.status !== '已停用'; }), gs = pr.intent ? ansGroups(r.hits) : [];
+        if (gs.length) h += ansCard(gs, pr.intent, sel, true);
+        var n = norm(raw), cm = cmds().filter(function (c) { return norm(c[0]).indexOf(n) >= 0; }), dp = (S.boot.depts || []).filter(function (d) { return norm(d.name).indexOf(n) >= 0; }).slice(0, 4);
+        if (cm.length) h += '<h3>功能</h3>' + cm.map(function (c) { return add(c[1], c[2], esc(c[0])); }).join('');
+        if (dp.length) h += '<h3>科別與場域</h3>' + dp.map(function (d) { return add('#/dept/' + encodeURIComponent(d.name), 'dept', esc(d.name)); }).join('');
+        var show = live.slice(0, gs.length ? 5 : 8);
+        if (show.length) h += '<h3>藥品' + (r.note ? '（' + esc(r.note) + '）' : '') + '</h3>' + show.map(function (x) { return itRow(x.it, pr.q, pr.intent); }).join('');
+        else if (r.fuzzy.length) h += '<h3>可能要找的藥（拼字相近，不代表相同）</h3>' + r.fuzzy.slice(0, 5).map(function (x) { return itRow(x.it, '', pr.intent); }).join('');
+        h += add('#/s/' + encodeURIComponent(raw), 'search', live.length ? '看全部 ' + live.length + ' 個結果' : '在院內藥品主檔查「' + esc(raw) + '」');
+      }
+      box.innerHTML = h; box.scrollTop = 0; mark();
+      wireAns(box, function (id) { sel = id; draw(); box.focus({ preventScroll: true }); });
+      var a = $('[data-ans]', box);
+      if (a) {
+        var it = S.byId[a.dataset.ans], ck = ckAny(a.dataset.ck);
+        if (!S.items[it.id]) needItems([it.id]).then(function () { if (p.isConnected && S.items[it.id]) draw(); }).catch(function () {});
+        else { clearTimeout(tm); tm = setTimeout(function () { ansSeen(it, ck, ckCell(it, ck).state); }, 1200); }
+      }
+    };
+    var go = function (a) { if (!a) return; var h = a.getAttribute('href'); close(); if (location.hash === h) route(); else location.hash = h; };
+    q.oninput = function () { sel = ''; clearTimeout(q._t); q._t = setTimeout(draw, 60); };
+    $('form', p).onsubmit = function (e) {
+      e.preventDefault(); clearTimeout(q._t);
+      var raw = q.value.trim(); if (raw && act === 0) { var pr = parseQuery(raw), it = directHit(pr); if (it) { close(); location.hash = '#/item/' + encodeURIComponent(it.id) + (pr.intent ? '/' + pr.intent.field + '/' + encodeURIComponent(pr.intent.seg || '') : ''); return; } }
+      draw0(); go($$('.pr', box)[act]);
+    };
+    var draw0 = function () { if (q._v !== q.value) { var a = act; draw(); act = a; mark(); } };
+    p.addEventListener('keydown', function (e) {
+      var n = $$('.pr', box).length;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); act = Math.min(n - 1, act + 1); mark(); q.focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); act = Math.max(0, act - 1); mark(); q.focus(); }
+      else if (e.key === 'Enter' && e.target === box) { e.preventDefault(); go($$('.pr', box)[act]); }
+      else if (e.key === 'Tab') { var f = $$('button,a[href]:not(.pr),input', p).filter(function (x) { return x.offsetParent; }), i = f.indexOf(document.activeElement); if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); } }
+    });
+    p.addEventListener('click', function (e) {
+      if (e.target === p || e.target.closest('[data-pclose]')) return close();
+      var a = e.target.closest('a[href]'); if (a) { e.preventDefault(); go(a); }
+    });
+    draw();
+  }
+
+  /* ---------- 三種視圖：只改段落順序；個人順序只記段落名稱 ---------- */
+  var VIEWS = [['處方', '醫師'], ['調劑', '藥師'], ['給藥', '護理師']];
+  function vStore() { try { return S.shared ? sessionStorage : localStorage; } catch (e) { return null; } }
+  function vGet(k) { try { return vStore().getItem(k) || ''; } catch (e) { return ''; } }
+  function vSet(k, v) { try { if (v) vStore().setItem(k, v); else vStore().removeItem(k); } catch (e) {} }
+  function vRole() { if (!feat('read')) return S.role; var v = VIEWS.filter(function (x) { return x[0] === vGet('di_view'); })[0]; return v ? v[1] : S.role; }
+  function secOrder() {
+    var o = (ROLE_ORDER[vRole()] || ROLE_ORDER['醫師']).slice();
+    if (!feat('read')) return o;
+    var c = vGet('di_so').split(',').filter(function (x) { return o.indexOf(x) >= 0; });
+    return c.length === o.length ? c : o;
+  }
+  function viewSwitch() {
+    var r = vRole(), own = !!vGet('di_so');
+    return '<div class="linkrow"><div class="views" role="group" aria-label="工作視圖">' + VIEWS.map(function (v) { var on = !own && v[1] === r; return '<button type="button" data-view="' + v[0] + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '">' + v[0] + '</button>'; }).join('') + '</div><span class="muted small">' + (own ? '目前用你自訂的段落順序' : '只改變段落順序，文字相同') + '</span></div>';
+  }
+  function secMap(it, body, sheet) {
+    var f = body.f || {};
+    return '<h2>段落</h2><ul class="smlist">' + secOrder().map(function (sid) {
+      var s = SECTIONS.filter(function (x) { return x.id === sid; })[0], sus = isSuspended(it, s.name);
+      return '<li class="s-' + sid + '" draggable="' + (sheet ? 'false' : 'true') + '" data-sid="' + sid + '"><a class="sh" draggable="false" href="#sec-' + sid + '" data-go="sec-' + sid + '">' + esc(s.name) + '</a>' + (sus ? '' : s.fields.filter(function (k) { return f[k]; }).map(function (k) { return '<a draggable="false" href="#fld-' + k + '" data-go="fld-' + k + '">' + esc(F[k].replace(/（.*$/, '')) + '</a>'; }).join('')) + '<span class="mv" hidden><button type="button" class="btn small" data-mv="-1" aria-label="' + esc(s.name) + '往前">往前</button><button type="button" class="btn small" data-mv="1" aria-label="' + esc(s.name) + '往後">往後</button></span></li>';
+    }).join('') + '</ul><div class="linkrow"><button type="button" class="lk" data-smedit>調整順序</button>' + (vGet('di_so') ? '<button type="button" class="lk" data-smreset>還原</button>' : '') + '</div>';
+  }
+  function wireMap(box, sheet) {
+    if (!box) return;
+    $$('[data-go]', box).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); if (sheet) closeModal(); var el = $('#' + a.dataset.go); if (el) { el.scrollIntoView({ block: 'start' }); el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); } ui('smap'); }; });
+    var save = function (list) { vSet('di_so', list.join(',')); if (sheet) closeModal(); var y = window.scrollY; route(true); window.scrollTo(0, y); };
+    var ids = function () { return $$('[data-sid]', box).map(function (x) { return x.dataset.sid; }); };
+    var ed = $('[data-smedit]', box); if (ed) ed.onclick = function () { var on = $('.mv', box).hidden; $$('.mv', box).forEach(function (x) { x.hidden = !on; }); ed.textContent = on ? '完成' : '調整順序'; };
+    var rs = $('[data-smreset]', box); if (rs) rs.onclick = function () { vSet('di_so', ''); if (sheet) closeModal(); route(true); };
+    $$('[data-mv]', box).forEach(function (b) { b.onclick = function () { var l = ids(), sid = b.closest('[data-sid]').dataset.sid, i = l.indexOf(sid), j = i + Number(b.dataset.mv); if (j < 0 || j >= l.length) return; l.splice(i, 1); l.splice(j, 0, sid); save(l); }; });
+    var drag = '';
+    $$('li[draggable=true]', box).forEach(function (li) {
+      li.addEventListener('dragstart', function (e) { drag = li.dataset.sid; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', drag); } catch (x) {} });
+      li.addEventListener('dragover', function (e) { if (drag) e.preventDefault(); });
+      li.addEventListener('drop', function (e) { e.preventDefault(); var l = ids(), to = li.dataset.sid; if (!drag || drag === to) return; l.splice(l.indexOf(drag), 1); l.splice(l.indexOf(to), 0, drag); drag = ''; save(l); });
+    });
+  }
+  var smOb = null;
+  function wireRead(it, body) {
+    if (smOb) { smOb.disconnect(); smOb = null; }
+    if (!feat('read')) return;
+    $$('[data-view]').forEach(function (b) { b.onclick = function () { vSet('di_view', b.dataset.view); vSet('di_so', ''); ui('view'); route(true); }; });
+    wireMap($('.smap'), false);
+    var bs = $('#btnSec'); if (bs) bs.onclick = function () { modal('段落', secMap(it, body, true).replace('<h2>段落</h2>', '') + '<div class="actions"><button type="button" class="btn" data-close>關閉</button></div>'); wireMap($('#modalBody'), true); };
+    if (!window.IntersectionObserver) return;
+    var vis = {}; smOb = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { vis[e.target.id] = e.isIntersecting; });
+      var first = $$('.section,.field').filter(function (x) { return x.id && vis[x.id]; }).sort(function (a, b) { return (a.classList.contains('section') - b.classList.contains('section')); })[0];
+      var cur = first && first.id, sec = first && (first.closest('.section') || first).id;
+      $$('.smap [data-go]').forEach(function (a) { var on = a.dataset.go === cur; a.classList.toggle('now', on); if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+      $$('.secnav a').forEach(function (a) { a.classList.toggle('on', 'sec-' + a.dataset.sec === sec); });
+    }, { rootMargin: '-120px 0px -65% 0px' });
+    $$('.section,.section .field').forEach(function (x) { if (x.id) smOb.observe(x); });
+  }
+
+  /* ---------- 比較：手機一次一項，左右滑動；可釘選一項並排 ---------- */
+  function cmpSwipe() {
+    var v = $('.cmpv.sw'); if (!v) return;
+    var hd = $$('.cmphead>div', v), n = hd.length; if (!n) return;
+    if (!(S.cmpCur >= 0 && S.cmpCur < n)) S.cmpCur = 0;
+    if (!(S.cmpPin >= 0 && S.cmpPin < n)) S.cmpPin = -1;
+    var draw = function () {
+      if (S.cmpPin === S.cmpCur) S.cmpCur = (S.cmpPin + 1) % n;
+      v.classList.toggle('haspin', S.cmpPin >= 0);
+      hd.forEach(function (d, i) { d.classList.toggle('cur', i === S.cmpCur); $('button', d).setAttribute('aria-pressed', String(i === S.cmpCur)); $('.pin', d).setAttribute('aria-pressed', String(i === S.cmpPin)); });
+      $$('.ckrow:not(.one)', v).forEach(function (r) { Array.prototype.forEach.call(r.children, function (c, i) { c.classList.toggle('cur', i === S.cmpCur); c.classList.toggle('pinned', i === S.cmpPin); }); });
+      if (hd[S.cmpCur].scrollIntoView && window.innerWidth < 860) { var p = hd[S.cmpCur].parentNode; p.scrollLeft = hd[S.cmpCur].offsetLeft - p.offsetLeft - 16; }
+    };
+    var step = function (d) { var i = S.cmpCur; do { i += d; } while (i === S.cmpPin); if (i < 0 || i >= n) return; S.cmpCur = i; draw(); };
+    hd.forEach(function (d, i) { $('button', d).onclick = function () { S.cmpCur = i; if (S.cmpPin === i) S.cmpPin = -1; draw(); }; $('.pin', d).onclick = function () { S.cmpPin = S.cmpPin === i ? -1 : i; draw(); }; });
+    var x0 = null, y0 = 0;
+    v.addEventListener('touchstart', function (e) { if (e.touches.length !== 1 || e.target.closest('.cmphead,input,select')) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    v.addEventListener('touchend', function (e) { if (x0 === null || window.innerWidth >= 860) return; var dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null; if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1); }, { passive: true });
+    draw();
+  }
+
+  /* ---------- 多藥同看：清單只在記憶體，不寫入網址與裝置 ---------- */
+  var MU_MAX = 12, MU_K = ['renal', 'liver', 'preg', 'ddi', 'tube', 'compat', 'older', 'stop', 'dose', 'store'];
+  function muFind(s) {
+    s = s.trim(); if (!s) return null;
+    var c = (S.byCode[norm(s)] || []).filter(cmpOk); if (c.length) return c[0];
+    var p = { q: norm(s) }; return directHit(p) || (function (h) { h = h.filter(function (x) { return x.it.status !== '已停用' && x.s >= 200; }); return h.length === 1 ? h[0].it : null; })(search(p.q).hits);
+  }
+  function viewMulti() {
+    if (!feat('read')) return viewHome();
+    S.multi = (S.multi || []).filter(function (id) { return cmpOk(S.byId[id]); });
+    var ids = S.multi, its = ids.map(function (id) { return S.byId[id]; }), k = S.multiK && ckAny(S.multiK) ? S.multiK : 'renal', c = ckAny(k), sec = secOf(c.src[0].f);
+    if (ids.some(function (id) { return !S.items[id]; }) && !S._muT) { S._muT = 1; needItems(ids).then(function () { viewMulti(); }).catch(function (e) { toast(errText(e)); }); }
+    else S._muT = 0;
+    var h = '<h1 class="page">多藥同看</h1><p class="muted">選一個主題，逐藥列出手冊原文。只並列文字，不判斷藥物之間的關係；完整交互作用檢核以醫令系統為準。</p>' +
+      '<label for="muQ" class="sr">加入品項</label>' + (ids.length < MU_MAX ? '<input class="filterin" id="muQ" placeholder="輸入藥名或代碼加入（最多 ' + MU_MAX + ' 個）"><ul class="results" id="muRes"></ul>' : '<p class="notice">已達 ' + MU_MAX + ' 個上限，請先移除再加入。</p>') +
+      '<div class="linkrow"><button type="button" class="btn small" id="muPaste">一次貼上多個</button>' + (!S.shared && S.fav.length ? '<button type="button" class="btn small" id="muFav">帶入常用藥</button>' : '') + (ids.length ? '<button type="button" class="btn small" id="muClr">清空</button>' : '') + '</div>';
+    if (!ids.length) h += '<div class="empty-state mt">尚未加入品項。清單只在這次瀏覽保留，不會儲存；請勿輸入病人姓名、病歷號或床號。</div>';
+    else {
+      h += '<div class="topics" role="group" aria-label="主題">' + MU_K.map(function (x) { var y = CK_BY[x], s = secOf(y.src[0].f); return '<button type="button" class="btn small s-' + s + (x === k ? ' on' : '') + '" aria-pressed="' + (x === k) + '" data-muk="' + x + '">' + esc(y.n) + '</button>'; }).join('') + '<select id="muSel" class="btn small" aria-label="其他主題"><option value="">其他主題…</option>' + CK.filter(function (x) { return MU_K.indexOf(x.k) < 0; }).map(function (x) { return '<option value="' + x.k + '"' + (x.k === k ? ' selected' : '') + '>' + esc(x.n) + '</option>'; }).join('') + '</select></div>';
+      h += '<section class="section s-' + sec + '"><h2><span class="band">' + ic(sec) + esc(c.n) + '</span><span class="muted small">' + ids.length + ' 個品項</span></h2>' + its.map(function (o) {
+        var b = ansBody(o, c), f = (b.x.parts[0] || c.src[0]).f;
+        return '<div class="mrow"><div class="mname"><a href="#/item/' + encodeURIComponent(o.id) + '/' + f + '">' + esc(o.name) + '<div class="rmeta"><span class="code">' + esc(o.codes[0]) + '</span>' + routeChip(o) + (o.hi === 'Y' ? '<span class="chip hi">高警訊</span>' : '') + '</div></a><button type="button" class="icon" data-murm="' + esc(o.id) + '" aria-label="' + esc('移除 ' + o.name) + '">' + ic('x') + '</button></div><div>' + b.h.replace(/class="atext/g, 'class="') + '</div></div>';
+      }).join('') + '</section><div class="linkrow mt"><button type="button" class="btn" id="muCopy">複製</button><button type="button" class="btn" id="muPrint">列印</button></div><p class="muted small">資料版本 ' + esc(S.version) + '。' + routeNote(its) + '</p>';
+    }
+    setMain(h, '多藥同看');
+    var add = function (list) { var n = 0; list.forEach(function (it) { if (it && ids.indexOf(it.id) < 0 && ids.length < MU_MAX) { ids.push(it.id); n++; } }); S._muT = 0; viewMulti(); return n; };
+    var q = $('#muQ'); if (q) q.oninput = function () { var v = norm(q.value); $('#muRes').innerHTML = v.length < 2 ? '' : search(v).hits.filter(function (x) { return cmpOk(x.it) && ids.indexOf(x.it.id) < 0; }).slice(0, 6).map(function (x) { return '<li class="result"><a href="#" data-muadd="' + esc(x.it.id) + '"><div class="rname">' + esc(x.it.name) + '</div><div class="rmeta"><span class="code">' + esc(x.it.codes[0]) + '</span>' + routeChip(x.it) + badges(x.it, true) + '</div></a></li>'; }).join('') || '<li class="muted small pad">找不到符合的品項</li>'; $$('[data-muadd]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); add([S.byId[a.dataset.muadd]]); var z = $('#muQ'); if (z) z.focus(); }; }); };
+    var pb = $('#muPaste'); if (pb) pb.onclick = function () {
+      modal('一次貼上多個', '<form class="form"><label for="muT">每行一個，或用頓號、逗號分隔；可填院內代碼或藥名</label><textarea id="muT" required></textarea><p class="hint">請勿貼上病人姓名、病歷號或床號。</p><div class="actions"><button type="button" class="btn" data-close>取消</button><button class="btn primary" type="submit">加入</button></div></form>');
+      $('#modalBody form').onsubmit = function (e) { e.preventDefault(); var t = $('#muT').value.split(/[\n、,，;；\t]+/).map(function (x) { return x.trim(); }).filter(String).slice(0, 40), no = [], ok = []; t.forEach(function (x) { var it = muFind(x); if (it) ok.push(it); else no.push(x.slice(0, 24)); }); closeModal(); var n = add(ok); toast('加入 ' + n + ' 個' + (no.length ? '；對不到或有多個規格：' + no.slice(0, 5).join('、') : '') + (ok.length > n ? '；其餘重複或超過上限' : '')); };
+    };
+    var fv = $('#muFav'); if (fv) fv.onclick = function () { add(S.fav.map(function (x) { return (S.byCode[norm(x)] || [])[0]; }).filter(cmpOk)); };
+    var cl = $('#muClr'); if (cl) cl.onclick = function () { S.multi = []; viewMulti(); };
+    $$('[data-murm]').forEach(function (b) { b.onclick = function () { S.multi = ids.filter(function (x) { return x !== b.dataset.murm; }); viewMulti(); }; });
+    var setK = function (x) { S.multiK = x; S._keep = true; viewMulti(); S._keep = false; };
+    $$('[data-muk]').forEach(function (b) { b.onclick = function () { setK(b.dataset.muk); }; });
+    var se = $('#muSel'); if (se) se.onchange = function () { if (se.value) setK(se.value); };
+    wireAns($('#main'), function () {});
+    var txt = function (o) { var x = ckCell(o, c); return x.state === 'ok' || x.state === 'na' ? x.parts.map(function (p) { return (x.parts.length > 1 || p.whole ? '〔' + p.label + (p.whole ? '，整欄' : '') + '〕' : '') + p.text; }).join('\n') : ckStateText(x.state, c); };
+    var cp = $('#muCopy'); if (cp) cp.onclick = function () { copyText('多藥同看｜' + c.n + '｜資料版本 ' + S.version + '\n\n' + its.map(function (o) { return '■ ' + o.name + '（' + o.codes.join('、') + '）\n' + txt(o); }).join('\n\n') + '\n\n— 院內藥物資訊查詢。文字為手冊原文，未判斷藥物之間的關係。').then(function () { toast('已複製'); }, function () { toast('無法複製，請手動選取'); }); };
+    var pt = $('#muPrint'); if (pt) pt.onclick = function () { $('#printArea').innerHTML = '<style>@page{size:A4;margin:12mm}#printArea{font-size:11pt}</style><h1>多藥同看｜' + esc(c.n) + '</h1>' + its.map(function (o) { return '<h2>' + esc(o.name) + '（' + esc(o.codes.join('、')) + '）</h2><p>' + esc(txt(o)) + '</p>'; }).join('') + '<p>文字為手冊原文，未判斷藥物之間的關係。桃園醫院藥劑科｜資料版本 ' + esc(S.version) + '</p>'; setTimeout(function () { window.print(); }, 50); };
+    if (ids.length > 1 && S._muSig !== ids.join() + k) { S._muSig = ids.join() + k; ui('multi'); its.forEach(function (o) { var st = ckCell(o, c).state; if (st === 'empty' || st === 'noseg') track(o.codes[0], 'nil:' + k); }); }
+  }
+
+  /* ---------- 複習的本機資料：只存處置代碼、項目代號、日期；共用電腦只在記憶體 ---------- */
+  function learnOn() { return feat('learn'); }
+  function tday(n) { var d = new Date(Date.now() + (n || 0) * 864e5); return new Date(d.getTime() + 288e5).toISOString().slice(0, 10); }
+  function h32(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) >>> 0; return h.toString(36); }
+  function lKey() { return 'di_lrn_' + h32(S.boot.user.email); }
+  function lGet() {
+    if (S.shared) return (S._lrn = S._lrn || { v: 1, c: {}, s: {}, log: {} });
+    var o = null; try { o = JSON.parse(localStorage.getItem(lKey()) || 'null'); } catch (e) {}
+    return o && o.v === 1 ? o : { v: 1, c: {}, s: {}, log: {} };
+  }
+  function lPut(o) { if (S.shared) { S._lrn = o; return true; } try { localStorage.setItem(lKey(), JSON.stringify(o)); return true; } catch (e) { toast('這台裝置無法儲存複習紀錄'); return false; } }
+  function lText(code, k) { var it = (S.byCode[norm(code)] || []).filter(function (o) { return o.codes.indexOf(code) >= 0; })[0], c = ckAny(k); if (!it || !c) return null; var x = ckCell(it, c); return { it: it, c: c, x: x }; }
+  function lAdd(code, k, quiet) {
+    var o = lGet(), id = code + '|' + k; if (o.c[id]) { if (!quiet) toast('已在複習清單內'); return false; }
+    var t = lText(code, k); if (!t || t.x.state !== 'ok') { if (!quiet) toast('這一段沒有可複習的原文'); return false; }
+    o.c[id] = { i: 0, d: tday(), h: h32(t.x.text) }; delete o.s[id]; if (!lPut(o)) return false;
+    if (!quiet) toast(S.shared ? '已加入；共用電腦登出後不保留' : '已加入複習，今天就可以練'); ui('ladd'); drawBottom(); return true;
+  }
+  function dueL() { if (!learnOn()) return []; var o = lGet(), t = tday(); return Object.keys(o.c).filter(function (k) { return o.c[k].d <= t && S.byCode[norm(k.split('|')[0])]; }).sort(function (a, b) { return o.c[a].d < o.c[b].d ? -1 : 1; }); }
+  function dueN() { return dueL().length; }
+  /* 同一段 30 天內在不同日查過 2 次，詢問是否加入 */
+  function seenSeg(it, ck) {
+    if (!learnOn() || S.shared || !ck) return false;
+    var o = lGet(), id = it.codes[0] + '|' + ck.k, t = tday(), cut = tday(-30); if (o.c[id] || o.s[id] === 'x') return false;
+    Object.keys(o.s).forEach(function (k) { if (o.s[k] !== 'x') { o.s[k] = o.s[k].filter(function (d) { return d >= cut; }); if (!o.s[k].length) delete o.s[k]; } });
+    var l = o.s[id] || []; if (l.indexOf(t) < 0) l.push(t); o.s[id] = l; lPut(o);
+    return l.length >= 2;
+  }
+  function askAdd(el, it, ck) {
+    el.insertAdjacentHTML('beforeend', '<div class="askadd"><span>這一段 30 天內查過 2 次以上，要加入複習嗎？</span><button type="button" class="btn small" data-ladd="' + esc(it.codes[0] + '|' + ck.k) + '">加入複習</button><button type="button" class="lk" data-lno="' + esc(it.codes[0] + '|' + ck.k) + '">不用</button></div>');
+  }
+
+  /* ---------- 按需載入的模組 ---------- */
+  function mod(name, fn, args) {
+    var run = function () { window.DIM[name](X)[fn].apply(null, args || []); };
+    window.DIM = window.DIM || {}; if (window.DIM[name]) return run();
+    setMain('<div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '');
+    var h = location.hash, s = document.createElement('script'); s.src = 'mod-' + name + '.js?v=' + encodeURIComponent(S.cfg.build || '');
+    s.onload = function () { if (location.hash === h && S.boot) run(); }; s.onerror = function () { s.remove(); setMain('<p class="msg">這一頁無法載入，請確認網路後重新整理。</p>', ''); };
+    document.head.appendChild(s);
+  }
+  var X = { $: $, $$: $$, get ATC1() { return ATC1; }, get ATC2() { return ATC2; }, get ATC3() { return ATC3; }, get CK() { return CK; }, get CORE() { return CORE; }, get F() { return F; }, get HUE() { return HUE; }, get IC() { return IC; }, S: S, get SECTIONS() { return SECTIONS; }, api: api, applyBoot: applyBoot, badges: badges, check: check, checksBlock: checksBlock, ckAny: ckAny, ckCell: ckCell, ckGet: ckGet, closeModal: closeModal, cmpDepts: cmpDepts, cmpGroups: cmpGroups, cmpReps: cmpReps, codeChips: codeChips, codeTx: codeTx, deptByName: deptByName, deptMatch: deptMatch, drawBottom: drawBottom, dueL: dueL, errText: errText, esc: esc, feat: feat, fmtTime: fmtTime, fuText: fuText, h32: h32, has: has, hasRange: hasRange, ic: ic, isCombo: isCombo, isLive: isLive, itemRow: itemRow, kwMatch: kwMatch, lAdd: lAdd, lGet: lGet, lPut: lPut, lText: lText, loadAll: loadAll, loadChanged: loadChanged, loadX: loadX, modal: modal, needItems: needItems, norm: norm, openReport: openReport, routeChip: routeChip, search: search, secOf: secOf, setMain: setMain, start: start, tday: tday, toast: toast, ui: ui, viewHome: viewHome };
+
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target : null; if (!t) return;
+    var c = t.closest('[data-code]'); if (c) { e.preventDefault(); var open = $('.pop'), same = open && open._b === c; closePop(); if (!same) openPop(c); return; }
+    if ($('.pop') && (!t.closest('.pop') || t.closest('.pop a'))) closePop();
+    var a = t.closest('[data-ladd]'); if (a) { var s = a.dataset.ladd.split('|'); lAdd(s[0], s.slice(1).join('|')); var bx = a.closest('.askadd'); if (bx) bx.remove(); return; }
+    var n = t.closest('[data-lno]'); if (n) { var o = lGet(); o.s[n.dataset.lno] = 'x'; lPut(o); n.closest('.askadd').remove(); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closePop();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && feat('ask') && !$('#app').hidden) { e.preventDefault(); if ($('.pal')) S._palClose(); else if ($('#modal').hidden) openPal(''); }
+  });
+
   /* ---------- 事件 ---------- */
+  $('#q').addEventListener('click', function () { if (feat('ask')) openPal(this.value); });
   $('#searchForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var raw = $('#q').value.trim(); if (!raw) return;
@@ -2127,7 +2290,7 @@
     $('#q').blur();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.key === '/' && !/input|textarea|select/i.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#q').focus(); }
+    if (e.key === '/' && !/input|textarea|select/i.test(document.activeElement.tagName) && !$('#app').hidden && $('#modal').hidden && !$('.pal')) { e.preventDefault(); if (feat('ask')) openPal(''); else $('#q').focus(); }
     if (e.key === 'Escape' && !$('#modal').hidden) closeModal();
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && /^#\/(s|lens|dept)\//.test(location.hash) && !/input|textarea|select/i.test(document.activeElement.tagName || '')) {
       var links = $$('.result a'); if (!links.length) return;
@@ -2137,6 +2300,10 @@
     }
     if (e.key === 'ArrowDown' && document.activeElement === $('#q')) { var l = $('.result a'); if (l) { l.focus(); e.preventDefault(); } }
   });
+  $('#btnMenu').innerHTML = ic('menu'); $('#btnNight').innerHTML = ic('moon');
+  $$('#login [data-ic], #app [data-ic]').forEach(function (e) { e.insertAdjacentHTML('afterbegin', ic(e.dataset.ic)); });
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) { var kb = $('.search kbd'); if (kb) kb.textContent = '⌘K'; }
+  if (window.innerWidth < 640) $('#q').placeholder = '藥名或代碼';
   $('#btnMenu').onclick = function () { var m = $('#menu'); m.hidden = !m.hidden; this.setAttribute('aria-expanded', String(!m.hidden)); };
   $('#btnNight').onclick = function () {
     var on = document.body.classList.toggle('night'); this.setAttribute('aria-pressed', String(on));
@@ -2144,7 +2311,12 @@
   };
   $('#btnLogout').onclick = function () { logout('已登出。'); };
   $('#btnProfile').onclick = function () { $('#menu').hidden = true; openProfile(false); };
-  window.addEventListener('hashchange', function () { route(); });
+  /* 頁面之間以系統轉場銜接；瀏覽器不支援或設定減少動態時直接切換 */
+  window.addEventListener('hashchange', function () {
+    var t = performance.now(), go = function () { route(); pf('nav', performance.now() - t); };
+    if (!document.startViewTransition || document.hidden || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return go();
+    var v = document.startViewTransition(go), no = function () {}; v.ready.catch(no); v.finished.catch(no); v.updateCallbackDone.catch(no);
+  });
   document.addEventListener('click', function (e) { if (!$('#menu').hidden && !e.target.closest('#menu,#btnMenu')) $('#menu').hidden = true; });
 
   start();
