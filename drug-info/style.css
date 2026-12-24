@@ -176,3 +176,52 @@ main .filterin{max-width:100%;box-sizing:border-box}
 .xsrc{margin:14px 0 4px;font-size:1rem}
 .xlist{list-style:none;margin:0;padding:0}
 .xlist a{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;margin:6px 0;text-decoration:none}
+
+/* v1.4 同類比較 */
+.result.hascmp{display:flex;align-items:center;gap:6px}
+.result.hascmp>a{flex:1;min-width:0}
+.cmpadd{flex:none;min-width:68px;min-height:44px;padding:0 8px;border:1px solid var(--brand2);border-radius:10px;background:var(--bg);color:var(--brand);font-size:.86rem;cursor:pointer;white-space:nowrap}
+.cmpadd.on,.btn.on{background:var(--brand);border-color:var(--brand);color:#fff}
+body.night .cmpadd.on,body.night .btn.on{color:#11161d}
+li.more{list-style:none;padding:0 0 0 12px;border-bottom:1px solid var(--line)}
+li.more summary{min-height:44px;cursor:pointer;color:var(--muted);font-size:.9rem;display:flex;align-items:center}
+.cmpblock{border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 14px;background:var(--soft)}
+.cmpblock h3{margin:0 0 4px;font-size:1.02rem;color:var(--brand)}
+.cmpblock h4{margin:12px 0 2px;font-size:.95rem;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cmpblock .chip,.cmpv .chip{white-space:normal}
+.cmpbar{position:fixed;left:0;right:0;bottom:0;z-index:31;display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:8px 14px;background:var(--bg);border-top:2px solid var(--brand);box-shadow:0 -4px 16px rgba(0,0,0,.08)}
+.cmpbar .cmpn{font-weight:600;font-size:.92rem}
+.cmpbar .cmpacts{display:flex;gap:6px;flex:none;margin-left:auto}
+.cmpbar .btn.small{min-height:44px}
+body.hascmpbar .foot{padding-bottom:110px}
+@media (max-width:640px){.cmpbar{bottom:calc(52px + env(safe-area-inset-bottom))}body.hascmpbar .foot{padding-bottom:170px}body.hascmpbar .toast{bottom:136px}}
+@media print{.cmpbar{display:none}}
+.cmpitems{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.cmpitem{border:1px solid var(--line);border-radius:10px;padding:8px 72px 8px 10px;position:relative;background:var(--soft);min-width:0}
+.cmpitem>a{font-weight:600;text-decoration:none;word-break:break-word}
+.cmpx{position:absolute;right:6px;top:6px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:.84rem;cursor:pointer}
+.cmpkeys{margin:12px 0 4px}
+.cmpkeys .btn.small{min-height:44px}
+.cmpkeys select.btn{max-width:100%}
+.cmpkeys details{margin-top:8px}
+.cmpkeys summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+.ckgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:0 8px}
+.ck{margin-top:14px}
+.ck h2{font-size:1.05rem;margin:0 0 6px;color:var(--brand);border-bottom:2px solid var(--brand);padding-bottom:4px}
+.ck.same h2{display:inline;border:0;padding:0;margin:0 8px 0 0}
+.ck.same summary{min-height:44px;cursor:pointer;display:flex;align-items:center;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
+.ckrow{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+@media (min-width:860px){.ckrow{grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}.ckrow.one{grid-template-columns:minmax(0,1fr)}}
+.ckcell{border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+.ckname{font-weight:700;font-size:.9rem;color:var(--brand);margin-bottom:4px;word-break:break-word}
+.cksrc{font-size:.8rem;color:var(--muted);margin-top:4px}
+.ckbody{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+.ckbody.empty{color:var(--muted)}
+.ckbody.clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.ckmore{border:0;background:none;color:var(--link);min-height:44px;padding:0;cursor:pointer;font-size:.9rem}
+.cktools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:.86rem}
+.cktools button{min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-size:.86rem}
+.cktools button.xi{min-width:44px;font-size:1.1rem}
+.cktools a{min-height:44px;display:inline-flex;align-items:center}
+.cmpadm textarea{min-height:90px}
+.simraw{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:var(--bg)}
