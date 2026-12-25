@@ -1,8 +1,6 @@
-/* 注意：本檔不含正式版的「HB-P10 防空白」段落（遇到空白內容停止發布）。
- * 正式程式以 Apps Script 專案內的版本為準；不要把本檔整份貼回，只能逐段合併。 */
 /**
  * 院內藥物資訊查詢系統｜後端（Apps Script，綁定「藥品治療手冊_控制台」）
- * 版本：2.1.0
+ * 版本：3.0.0
  *
  * 原則
  * - 主表（工作表1，IMPORTRANGE 自來源表「新手冊」）為唯一內容來源；本程式不改寫任何主表文字。
@@ -12,7 +10,8 @@
  * - 「暫停顯示」分頁勾選後，伺服器端即不回傳該品項或該資訊區。
  */
 
-var APP_VERSION = '2.1.0';
+var APP_VERSION = '3.0.0';
+var BUILD = { at: '2026-12-26 00:10', fp: '968391572' }; /* 部署時寫入；指紋＝全檔（此行除外）的雜湊，部署前用來確認正式版沒有被別處改過 */
 var SYNC_BUDGET_MS = 240000; /* 同步時間預算；Apps Script 單次上限 360 秒 */
 
 var TAB = {
@@ -39,7 +38,8 @@ var TAB = {
   XDB: '外部資料庫對照',
   XMAP: '段落對照',
   CGROUP: '比較群組',
-  CKEYS: '比較項目'
+  CKEYS: '比較項目',
+  DRILL: '查證練習' /* 選用：由團隊自行建立；沒有這個分頁時功能不出現 */
 };
 
 /* ---------- 欄位定義：表頭第一行（去空白）→ 內部欄位 ---------- */
@@ -125,11 +125,15 @@ function doPost(e) {
       case 'prefs': return json_(savePrefs_(user, p));
       case 'my_reports': return json_(myReports_(user));
       case 'checks': requirePharm_(user); return json_(checksView_());
+      case 'diff': return json_(diff_(user, p));
+      case 'drills': return json_(drills_(user));
       case 'logout': return json_(logout_(user));
       case 'admin_todo': requireAdmin_(user); return json_(adminTodo_());
       case 'admin_report': requireAdmin_(user); return json_(updateReport_(user, p));
       case 'admin_sync': requireAdmin_(user); return json_(syncNow({ manual: true }));
       case 'admin_item': requireAdmin_(user); return json_(adminItem_(user, p));
+      case 'admin_verify': requireAdmin_(user); return json_({ ok: true, receipt: receipt_(p) });
+      case 'admin_backup': requireAdmin_(user); return json_(backupSheet_(true));
       case 'admin_versions': requireAdmin_(user); return json_(adminVersions_());
       case 'admin_rollback': requireAdmin_(user); return json_(adminRollback_(user, p));
       default: return json_({ ok: false, error: 'UNKNOWN_ACTION' });
@@ -240,7 +244,7 @@ function adminList_() {
 function boot_(user) {
   var snap = loadIndex_();
   var prof = profileOf_(user.email);
-  touchLogin_(user.email);
+  try { touchLogin_(user.email); } catch (eT) { console.error(eT); } /* HB-P10 段7 */
   return {
     ok: true,
     appVersion: APP_VERSION,
@@ -256,7 +260,8 @@ function boot_(user) {
     catalogSize: snap.catalogSize || 0,
     depts: deptConfig_(),
     intents: intentConfig_(),
-    suspended: suspendedList_()
+    suspended: suspendedList_(),
+    held: user.isAdmin && getMeta_().held ? { at: getMeta_().held.at } : null
   };
 }
 
@@ -308,7 +313,12 @@ var FEATURES = [
   /* 以下 2.1 */
   ['link', '功能：藥名連結', '內文提到院內其他藥品時，藥名與代碼都可以點開', '全部'],
   ['syn', '功能：藥名別名對照', '例：rifampin＝rifampicin。請先在管理頁「藥名連結」逐組確認再開啟', '關閉'],
-  ['nav', '功能：整併選單', '藥品分類、本單位、並排比較合併後的新選單；關閉即回到原選單', '管理者']
+  ['nav', '功能：整併選單', '藥品分類、本單位、並排比較合併後的新選單；關閉即回到原選單', '管理者'],
+  /* 以下 3.0 */
+  ['emph', '功能：重點標示', '內文的劑量數字與「不可、避免」等字加粗，來源標註變淡；只改顯示方式，文字不變', '全部'],
+  ['brief', '功能：速覽', '藥品頁最上方列出腎肝功能、懷孕、哺乳、管灌、儲存的原文開頭，點選看全文', '管理者'],
+  ['diff', '功能：看改了什麼', '修正過的段落可看修改前後對照（自 3.0 起保留 30 日）', '管理者'],
+  ['drill', '功能：查證練習', '教師在〈查證練習〉分頁出題，學員在平台上找出答案所在段落', '管理者']
 ];
 function featureValue_(label) {
   var ok = ['全部', '管理者', '關閉'], v = setting_(label);
@@ -899,6 +909,7 @@ function adminTodo_() {
     cmp: cmpAdmin_(snap),
     depts: deptCheck_(),
     perf: perfAdmin_(),
+    heldList: meta.held ? heldList_(snap) : [], lastError: meta.lastError || '', rules: RULES, build: BUILD, appVersion: APP_VERSION, backup: jsonProp_('BACKUP', null), drill: drillCheck_(snap),
     features: FEATURES.map(function (f) { return { key: f[0], name: f[1].replace('功能：', ''), note: f[2], value: featureValue_(f[1]) }; }),
     aux: snap ? { atc: snap.index.filter(function (x) { return x.atc; }).length, cn: snap.index.filter(function (x) { return x.cn && x.cn.length; }).length, lic: snap.index.filter(function (x) { return x.lic && x.lic.length; }).length, total: snap.index.length, lint: snap.index.reduce(function (a, x) { (x.lint || []).forEach(function (n, i) { a[i] += n; }); return a; }, [0, 0, 0]) } : null,
     users: userCheck_(), health: healthCheck_()
@@ -998,6 +1009,15 @@ function adminItem_(user, p) {
       Object.keys(vals).forEach(function (k) { sh.getRange(r, Number(k)).setValue(vals[k]); });
       sh.getRange(r, 12, 1, 2).setValues([[who, now]]);
     };
+    /* 先檢查全部輸入，任一不符就整批不寫入 */
+    if (['stop', 'short', 'restore', 'pending'].indexOf(op) >= 0) {
+      if (!codes.length) throw new Error('BAD_CODES');
+      var miss = codes.filter(function (c) { return col.indexOf(c) < 0; }); if (miss.length) throw new Error('NOT_FOUND:' + miss.join('、'));
+    }
+    ['date', 'eta'].forEach(function (k) { if (p[k] && !/^\d{4}-\d\d-\d\d$/.test(p[k])) throw new Error('BAD_DATE'); });
+    if (p.replaceBy && (op === 'stop' || op === 'short')) {
+      var rb = String(p.replaceBy).split(/[、,，;；\s]+/).filter(String).filter(function (c) { return col.indexOf(c) < 0 || codes.indexOf(c) >= 0; }); if (rb.length) throw new Error('BAD_REPLACE:' + rb.join('、'));
+    }
     if (op === 'stop') {
       var d = p.date ? new Date(p.date + 'T00:00:00+08:00') : now;
       codes.forEach(function (c) { set(c, { 3: '已停用', 4: d, 5: clip_(p.replaceBy, 60), 6: clip_(p.notice, 200) }); });
@@ -1051,6 +1071,11 @@ function adminItem_(user, p) {
     } else if (op === 'alias_split') {
       var a = jsonProp_('ALIAS_SPLIT', []); if (a.indexOf(p.key) < 0) a.push(String(p.key)); setJsonProp_('ALIAS_SPLIT', a);
       msg = '已設定分開顯示';
+    } else if (op === 'hold_decide') {
+      var hl = heldList_(null).map(function (x) { return x.c; }), dec = jsonProp_('HOLD_DEC', {}), k2 = 0;
+      (Array.isArray(p.dec) ? p.dec : []).forEach(function (x) { if (x && hl.indexOf(x.c) >= 0 && (x.v === 'keep' || x.v === 'blank')) { dec[x.c] = x.v; k2++; } });
+      if (!k2) throw new Error('BAD_NOTHING_HELD');
+      setJsonProp_('HOLD_DEC', dec); msg = '已記下 ' + k2 + ' 個代碼的處理方式';
     } else if (op === 'publish') {
       var held = getMeta_().held;
       if (!held || !held.sig) throw new Error('BAD_NOTHING_HELD');
@@ -1061,10 +1086,154 @@ function adminItem_(user, p) {
       msg = '已恢復自動同步';
     } else throw new Error('BAD_OP');
   });
-  if (op === 'hold' || op === 'unhold') return { ok: true, message: msg };
-  var r = syncNow({ manual: true });
-  return { ok: true, message: msg, sync: r };
+  if (op === 'hold' || op === 'unhold') return { ok: true, message: msg, receipt: receipt_(p) };
+  /* 狀態類動作只重算狀態、不讀來源：內容更新被擋住時也立即生效 */
+  var r = STATUS_OPS.indexOf(op) >= 0 ? refreshStatus_({ keep: true }) : syncNow({ manual: true });
+  return { ok: true, message: msg, sync: r, receipt: receipt_(p) };
 }
+
+var STATUS_OPS = ['stop', 'short', 'restore', 'pending', 'swap', 'confirm_remove'];
+
+/* 回執：重新讀回網頁目前使用的版本，逐碼回答「已生效／未生效」 */
+function receipt_(p) {
+  var op = String(p.op || ''), idx = loadIndex_().index, today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
+  var codes = (Array.isArray(p.codes) ? p.codes : []).map(String), by = {};
+  idx.forEach(function (it) { (it.codeStatus || []).forEach(function (c) { by[c.c] = c; }); it.codes.forEach(function (c) { if (!by[c]) by[c] = { c: c, s: it.status }; }); });
+  var line = function (c, ok, now) { return { c: c, ok: !!ok, now: now }; };
+  var txt = function (x) { return x ? x.s + (x.p ? '（預定 ' + x.p + ' 停用）' : '') + (x.d ? '（' + x.d + '）' : '') : '網頁上沒有這個代碼'; };
+  if (op === 'hold' || op === 'unhold') {
+    var sec = SECTION_NAMES.indexOf(p.section) >= 0 ? p.section : '全部', sus = suspendedList_();
+    return codes.map(function (c) { var on = sus.some(function (s) { return s.code === c && s.section === sec; }); return line(c, on === (op === 'hold'), on ? sec + '：暫停顯示中' : sec + '：正常顯示'); });
+  }
+  if (op === 'confirm_remove') { var it0 = idx.filter(function (x) { return x.id === p.id; })[0]; return it0 ? [line(it0.codes.join('、'), it0.orphanDone, it0.status)] : []; }
+  if (op === 'swap') {
+    var o = by[p.oldCode], nw = idx.filter(function (x) { return x.codes.indexOf(p.newCode) >= 0; })[0];
+    return [line(p.oldCode, o && (o.s === '已停用' || o.p), txt(o)), line(p.newCode, nw && String(nw.replaces).indexOf(p.oldCode) >= 0, nw ? '取代 ' + (nw.replaces || '（未標示）') : '網頁上沒有這個代碼')];
+  }
+  var want = { stop: '已停用', short: '暫時缺藥', restore: '啟用', pending: '待上架' }[op];
+  if (!want) return [];
+  return codes.map(function (c) { var x = by[c]; return line(c, x && (op === 'stop' && p.date > today ? x.p === p.date : x.s === want), txt(x)); });
+}
+
+/* 被擋住的代碼清單（防空白記下的那一份） */
+function heldList_(snap) {
+  var l = jsonProp_('HB_BLANK_LAST', null), dec = jsonProp_('HOLD_DEC', {}), nm = {};
+  if (snap) snap.index.forEach(function (it) { it.codes.forEach(function (c) { nm[c] = [it.name, it.id]; }); });
+  return ((l && l.lost) || []).map(function (x) { return { c: x.c, why: x.why, name: (nm[x.c] || [''])[0], id: (nm[x.c] || ['', ''])[1], dec: dec[x.c] || '' }; });
+}
+
+/* 套用管理者的逐項決定：維持舊內容＝以上一版文字補回；確認空白＝照空白發布。沒有決定的仍會擋下 */
+function applyHoldDec_(rows, prev, chk) {
+  var dec = jsonProp_('HOLD_DEC', {}), ks = Object.keys(dec);
+  if (!ks.length || !prev || !prev.index) return chk;
+  var lost = {}; chk.codes.forEach(function (c) { lost[c] = 1; });
+  var left = {}; ks.forEach(function (c) { if (lost[c]) left[c] = dec[c]; });
+  if (Object.keys(left).length !== ks.length) setJsonProp_('HOLD_DEC', left); /* 來源已補回的，決定作廢 */
+  if (!Object.keys(left).length) return chk;
+  rows.forEach(function (row) {
+    if (!row.codes.some(function (c) { return left[c] === 'keep'; })) return;
+    var p = prev.index.filter(function (it) { return !it.orphan && it.codes.some(function (c) { return row.codes.indexOf(c) >= 0; }); }).sort(function (a, b) { return hbContentN_(prev.items[b.id].f) - hbContentN_(prev.items[a.id].f); })[0];
+    if (!p) return;
+    var o = JSON.parse(JSON.stringify(prev.items[p.id])), name = row.f.name; row.f = o.f; if (name) row.f.name = name; row.x = o.x || [];
+  });
+  var c2 = hbBlankCheck_(rows, prev), open = c2.codes.filter(function (c) { return !left[c]; });
+  c2.holds = c2.holds.filter(function (h) { return !/^防空白：下列/.test(h); });
+  if (open.length) c2.holds.unshift('防空白：尚有 ' + open.length + ' 個代碼未處理（整列空白或已不在工作表1）：' + open.slice(0, HB_BLANK_LIST_MAX).join('、'));
+  setJsonProp_('HB_BLANK_LAST', { at: new Date().toISOString(), stat: chk.stat, lost: ((jsonProp_('HOLD_LOST', null) || {}).l || []).slice(0, 150) });
+  return c2;
+}
+
+/* ---------- 修改前後對照：發布時留下舊文字，保留 30 日 ---------- */
+var DIFF_DAYS = 30, DIFF_MAX = 3000000;
+function buildDiffs_(prev, items, hashes, today) {
+  var out = {}, n = 0;
+  Object.keys(items).forEach(function (id) {
+    var old = (prev && prev.diff && prev.diff[id]) || {}, d = {}, oh = prev && prev.hashes && prev.hashes[id], fh = hashes[id] && hashes[id].fh, pf = prev && prev.items && prev.items[id] && prev.items[id].f, f = items[id].f || {};
+    Object.keys(old).forEach(function (k) { if (daysBetween_(old[k][0], today) <= DIFF_DAYS) d[k] = old[k]; });
+    if (pf && oh && oh.fh && fh && oh.h !== hashes[id].h) uniq_(Object.keys(oh.fh).concat(Object.keys(fh))).forEach(function (k) {
+      if (k === 'name' || oh.fh[k] === fh[k]) return;
+      if (!d[k] || d[k][0] !== today) d[k] = [today, String(pf[k] || '')];
+    });
+    Object.keys(d).forEach(function (k) { if (d[k][1] === String(f[k] || '')) delete d[k]; else n += d[k][1].length; });
+    if (Object.keys(d).length) out[id] = d;
+  });
+  if (n > DIFF_MAX) { /* 超過上限時先捨最舊的日期 */
+    var days = {}; Object.keys(out).forEach(function (id) { Object.keys(out[id]).forEach(function (k) { days[out[id][k][0]] = 1; }); });
+    Object.keys(days).sort().some(function (dy) { Object.keys(out).forEach(function (id) { Object.keys(out[id]).forEach(function (k) { if (out[id][k][0] === dy) { n -= out[id][k][1].length; delete out[id][k]; } }); if (!Object.keys(out[id]).length) delete out[id]; }); return n <= DIFF_MAX; });
+  }
+  Object.keys(items).forEach(function (id) { if (out[id]) items[id].df = Object.keys(out[id]); else delete items[id].df; });
+  return out;
+}
+function loadDiffs_() {
+  var v = getMeta_().version, s = getBig_('dif:' + v); if (s) return JSON.parse(s);
+  var snap = readSnapshot_(); putBig_('dif:' + snap.version, JSON.stringify(snap.diff || {})); return snap.diff || {};
+}
+/* 暫停顯示或待上架的內容，舊文字也不送出 */
+function diff_(user, p) {
+  if (!featuresFor_(user).diff) return { ok: true, d: {} };
+  var id = String(p.id || ''), items = loadAllItems_(), it = items[id]; if (!it) throw new Error('NOT_FOUND');
+  var en = loadIndex_().index.filter(function (x) { return x.id === id; })[0], d = loadDiffs_()[id] || {}, out = {};
+  if (en && en.status === '待上架') return { ok: true, d: {} };
+  var sus = suspendedList_().filter(function (s) { return it.codes.indexOf(s.code) >= 0 && (!s.id || s.id === id); });
+  Object.keys(d).forEach(function (k) {
+    if (sus.some(function (s) { return !s.section || s.section === '全部' || (SECTION_FIELDS_[s.section] || []).indexOf(k) >= 0; })) return;
+    out[k] = { at: d[k][0], was: d[k][1], now: String((it.f || {})[k] || ''), l: labelOf_(k) };
+  });
+  return { ok: true, d: out };
+}
+
+/* ---------- 查證練習（選用分頁，只讀）：題號、情境、問題、答案所在代碼、答案所在段落、適用對象、撰寫者 ---------- */
+var DRILL_HEAD = ['題號', '情境', '問題', '答案所在代碼', '答案所在段落', '適用對象', '撰寫者'];
+function drillRows_() {
+  return cached_('drill', 300, function () {
+    var sh = ss_().getSheetByName(TAB.DRILL); if (!sh || sh.getLastRow() < 2) return [];
+    var v = sh.getRange(1, 1, Math.min(sh.getLastRow(), 301), Math.max(7, sh.getLastColumn())).getDisplayValues(), at = DRILL_HEAD.map(function (h) { for (var i = 0; i < v[0].length; i++) if (String(v[0][i]).replace(/\s/g, '').indexOf(h) === 0) return i; return -1; });
+    var lab = {}; FIELDS.forEach(function (f) { lab[f.h] = f.k; if (f.label) { lab[f.label] = f.k; lab[f.label.replace(/（.*$/, '')] = f.k; } });
+    return v.slice(1).map(function (r) {
+      var g = function (i) { return at[i] < 0 ? '' : String(r[at[i]]).trim(); }, sec = g(4).replace(/\s/g, '');
+      return { id: clip_(g(0), 20), s: clip_(g(1), 400), q: clip_(g(2), 300), c: g(3).split(/[、,，;；\s]+/).filter(String).slice(0, 20), k: lab[sec] || '', kn: g(4), who: clip_(g(5), 40), by: clip_(g(6), 40) };
+    }).filter(function (x) { return x.id && x.q; });
+  });
+}
+function drills_(user) { return { ok: true, list: featuresFor_(user).drill ? drillRows_().filter(function (x) { return x.k && x.c.length; }) : [] }; }
+function drillCheck_(snap) {
+  var l = drillRows_(), by = {}; if (!snap) return null;
+  snap.index.forEach(function (it) { it.codes.forEach(function (c) { by[c] = it.id; }); });
+  return { tab: !!ss_().getSheetByName(TAB.DRILL), n: l.length, bad: l.map(function (x) {
+    var e = []; if (!x.k) e.push('段落名稱「' + x.kn + '」對不到'); if (!x.c.length) e.push('沒有填代碼');
+    x.c.forEach(function (c) { if (!by[c]) e.push(c + ' 不在手冊'); else if (x.k && !(snap.items[by[c]].f || {})[x.k]) e.push(c + ' 這一段沒有內容'); else if (x.k && snap.diff && snap.diff[by[c]] && snap.diff[by[c]][x.k]) e.push(c + ' 這一段在 ' + snap.diff[by[c]][x.k][0] + ' 改過，請確認題目仍適用'); });
+    return { id: x.id, e: e };
+  }).filter(function (x) { return x.e.length; }) };
+}
+
+/* ---------- 每週備份（使用者 2026-12-25 裁決）：把控制台另存成 xlsx（含目前數值），不改原試算表；保留 8 份 ---------- */
+function backupSheet_(manual) {
+  var b = jsonProp_('BACKUP', null);
+  if (!manual && b && b.ok && Date.now() - new Date(b.at).getTime() < 6.5 * 86400000) return { ok: true, skip: true };
+  var out = { at: new Date().toISOString(), ok: false };
+  try {
+    var res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + ss_().getId() + '/export?format=xlsx', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) throw new Error('匯出失敗（' + res.getResponseCode() + '）');
+    var name = '控制台備份-' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd-HHmm') + '.xlsx', blob = res.getBlob().setName(name);
+    out.kb = Math.round(blob.getBytes().length / 1024); if (out.kb < 20) throw new Error('匯出檔太小，可能不完整');
+    folder_().createFile(blob); out.name = name; out.ok = true;
+    var l = [], it = folder_().getFiles(); while (it.hasNext()) { var f = it.next(); if (/^控制台備份-\d{8}-\d{4}\.xlsx$/.test(f.getName())) l.push(f); }
+    l.sort(function (a, c) { return a.getName() < c.getName() ? 1 : -1; }); l.slice(8).forEach(function (f) { try { f.setTrashed(true); } catch (e) {} }); out.n = Math.min(8, l.length);
+  } catch (e) { console.error(e); out.err = String(e && e.message || e).slice(0, 200); if (b && b.ok) out.last = b.at; }
+  setJsonProp_('BACKUP', out);
+  return { ok: true, message: out.ok ? '已備份：' + out.name + '（' + out.kb + ' KB，共 ' + out.n + ' 份）' : '備份沒有完成：' + out.err, backup: out };
+}
+
+/* ---------- 目前生效的保護規則（管理頁顯示） ---------- */
+var RULES = [
+  ['2026-12-20', '同步即顯示', '同步成功後全部品項開放；資料檢查只提醒，不擋顯示。'],
+  ['2026-12-20', '來源刪列緩衝', '來源刪掉的品項保留最後內容 14 天，標示「來源已移除，待確認」。一次消失超過 20 項或 5% 就停止發布。'],
+  ['2026-12-25', '遇到空白停止發布', '原本有內容的代碼整列變空白或不見，內容就不更新，等管理者逐項決定。單一欄位變空白不擋。'],
+  ['2026-12-25', '寄信只留兩種', '只有「立即危害」回報與「內容更新被擋住」會寄信；同一原因只寄一次。'],
+  ['2026-12-26', '狀態獨立生效', '缺藥、停用、恢復、換廠、待上架、確認移除不等內容同步；內容被擋住時也立即生效。'],
+  ['2026-12-26', '整批檢查後才寫入', '多個代碼一起處理時，任一個對不到就全部不寫入。'],
+  ['2026-12-26', '每週備份控制台', '每 7 天另存一份 Excel 到 7110er 的雲端硬碟，保留 8 份；不改原試算表。']
+];
 
 /* ---------- 版本回復：內容回到指定日，狀態與撤下沿用目前設定 ---------- */
 function adminVersions_() {
@@ -1096,7 +1265,7 @@ function adminRollback_(user, p) {
     });
     snap.version = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd-HHmmss') + '-R';
     snap.syncedAt = new Date().toISOString();
-    snap.rolledBackFrom = old.version;
+    snap.rolledBackFrom = old.version; snap.diff = {}; Object.keys(snap.items).forEach(function (id) { delete snap.items[id].df; });
     PropertiesService.getScriptProperties().setProperty('SYNC_PAUSED', '1');
     var meta = getMeta_(); meta.held = null;
     publish_(snap, meta);
@@ -1185,6 +1354,7 @@ function primeCache_(snap) {
   var v = snap.version;
   putBig_('idx:' + v, JSON.stringify({ version: v, syncedAt: snap.syncedAt, index: snap.index, changes: snap.changes, unitTop: snap.unitTop || {}, catalogSize: snap.catalogSize || 0 }));
   putBig_('all:' + v, JSON.stringify(snap.items));
+  putBig_('dif:' + v, JSON.stringify(snap.diff || {}));
   if (snap.catalogAll) putBig_('cat:' + v, JSON.stringify(snap.catalogAll));
 }
 
@@ -1386,6 +1556,7 @@ function checkStaleSync_() {
 function dailyCheck() {
   try { checkStaleSync_(); } catch (e) { console.error(e); }
   try { adminWatch_(); } catch (e) { console.error(e); }
+  try { backupSheet_(false); } catch (e) { console.error(e); }
   var props = PropertiesService.getScriptProperties(), meta = getMeta_();
   if (props.getProperty('SYNC_PAUSED') === '1') return 'PAUSED';
   var age = meta.syncedAt ? (Date.now() - new Date(meta.syncedAt).getTime()) / 3600000 : 9999;
@@ -1418,7 +1589,7 @@ function syncNow(opt) {
     try { ensureTab_(TAB.SYNCLOG).appendRow([new Date(), '', '', '', '', '', '', 30, '略過（另一個同步進行中）', '']); } catch (e) {}
     return { ok: false, error: 'BUSY' };
   }
-  var step = null;
+  var step = null; /* HB-P10 段1：整理期間不占指令碼鎖；SYNC_RUN 租約（8 分鐘）防同步重入；lock 換成只在持有時才放開的包裝 */ try { checkStaleSync_(); } catch (eS) { console.error(eS); } var hbRun = jsonProp_('SYNC_RUN', null); if (hbRun && hbRun.at && Date.now() - hbRun.at < 8 * 60000) { lock.releaseLock(); try { ensureTab_(TAB.SYNCLOG).appendRow([new Date(), '', '', '', '', '', '', 0, '略過（另一個同步進行中）', '']); } catch (e) {} return { ok: false, error: 'BUSY' }; } props.setProperty('SYNC_RUN', JSON.stringify({ at: t0, stage: '開始', manual: manual, retry: info.retry })); var hbBaseVer = getMeta_().version || ''; var hbRealLock = lock; lock = { held: true, tryLock: function (ms) { if (this.held) return true; this.held = hbRealLock.tryLock(ms); return this.held; }, releaseLock: function () { if (this.held) { this.held = false; hbRealLock.releaseLock(); } } }; lock.releaseLock(); var hbBlank = { holds: [], stat: null };
   try {
     checkStaleSync_();
     step = stepper_(t0, info);
@@ -1482,7 +1653,7 @@ function syncNow(opt) {
       rows.push({ codes: codes, f: f, x: x, multi: codes.length > 1, key: codes.join('、') + '|' + (f.name || '') });
     }
     if (badCells) holds.push('主表有 ' + badCells + ' 列顯示公式錯誤或「載入中」（來源連結可能中斷）');
-    if (!rows.length) return failSync_(t0, '主表沒有任何含處置代碼的資料列', true);
+    if (!rows.length) return failSync_(t0, '主表沒有任何含處置代碼的資料列', true); /* HB-P10 段2：防空白（使用者 2026-12-25：遇到空白內容會停止發布） */ hbBlank = hbBlankCheck_(rows, prev); setJsonProp_('HOLD_LOST', { l: ((jsonProp_('HB_BLANK_LAST', null) || {}).lost || []).slice(0, 150) }); hbBlank = applyHoldDec_(rows, prev, hbBlank); if (hbBlank.holds.length) holds = holds.concat(hbBlank.holds);
 
     /* 1b. 院內品項總表：磨粉／管灌欄與比對清單 */
     var cat = readCatalog_();
@@ -1606,8 +1777,11 @@ function syncNow(opt) {
     var holdSig = holds.length ? sha_(JSON.stringify([holds, orphanIds.sort()])).slice(0, 16) : '';
     override = !!(holds.length && ov && ov.sig === holdSig && Date.now() - Number(ov.at) < 30 * 60000);
     if (holds.length && !override) {
-      var meta0 = getMeta_(); meta0.held = { at: new Date().toISOString(), msg: holds.join('；'), sig: holdSig }; setMeta_(meta0);
-      return failSync_(t0, '未發布（沿用上一版）：' + holds.join('；') + '。確認無誤請到管理頁按「確認後發布」。', true);
+      lock.tryLock(30000); /* HB-P10 段3 */ var meta0 = getMeta_(); meta0.held = { at: new Date().toISOString(), msg: holds.join('；'), sig: holdSig }; setMeta_(meta0);
+      var hf = failSync_(t0, '未發布（沿用上一版）：' + holds.join('；') + '。請到管理頁逐項決定。', true);
+      /* 內容不更新，狀態照常生效；擋住的標記保留 */
+      lock.releaseLock(); try { hf.status = refreshStatus_({ keep: true, quiet: true }); } catch (eH) { console.error(eH); }
+      return hf;
     }
     step.next('比對異動');
 
@@ -1657,14 +1831,15 @@ function syncNow(opt) {
     };
     var check = verifySnapshot_(snap);
     if (check) return failSync_(t0, check, false);
+    snap.diff = buildDiffs_(prev, items, hashes, today);
     snap.changes = recentChangesWith_(changeRows, 30);
     var nWarn = index.reduce(function (s, it) { return s + (it.warn || []).length; }, 0) + alerts.length;
-    step.next('發布');
-    publish_(snap, { lastError: '', held: null, lastSync: { added: added, modified: modified, status: statusChanged, removed: removed, warn: nWarn, orphan: orphanNew } });
+    step.next('發布'); /* HB-P10 段4：只有換版這一下占鎖 */ if (!lock.tryLock(30000)) return failSync_(t0, '換版時系統忙碌超過 30 秒，本次未發布（沿用上一版），下一次同步會再試', false); if ((getMeta_().version || '') !== hbBaseVer || props.getProperty('SYNC_PAUSED') === '1') return failSync_(t0, '整理期間有人回復版本或暫停同步，本次未發布（沿用上一版）' + (scheduleRetry_() ? '；30 分鐘後自動重跑' : ''), false);
+    publish_(snap, { lastError: '', held: null, lastSync: { added: added, modified: modified, status: statusChanged, removed: removed, warn: nWarn, orphan: orphanNew } }); props.deleteProperty('HELD_MAILED'); try { hbBlankBaseSave_(hbBlank, snap.version); } catch (eB) { console.error(eB); } /* HB-P10 段5 */
     step.next('寫紀錄', true);
     if (changeRows.length) { var chs = ensureTab_(TAB.CHANGES); chs.getRange(chs.getLastRow() + 1, 1, changeRows.length, 6).setValues(changeRows); }
     dropBig_('xdb');
-    step.next('撰寫檢核', true);
+    lock.releaseLock(); /* HB-P10 段6 */ step.next('撰寫檢核', true);
     try { if (Date.now() - t0 < 180000) writeLint_(index, items); } catch (e) { console.error(e); }
     try { saveDeptCounts_(index); } catch (e2) { console.error(e2); }
     step.next('清理', true);
@@ -1687,7 +1862,9 @@ function statusKey_(it) { return JSON.stringify([it.status, it.stopDate, it.pend
 function statusHash_(it) { return sha_(statusKey_(it)).slice(0, 16); }
 
 /* 回復版本後的暫停期間：只重算狀態與高警訊裁定，內容固定為回復版，不讀來源 */
-function refreshStatus_() {
+/* opt.keep＝內容版本不動，只換狀態：保留「被擋住」標記與原同步時間；沒有變動就不換版 */
+function refreshStatus_(opt) {
+  var keep = !!(opt && opt.keep), dirty = 0;
   var t0 = Date.now(), lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return { ok: false, error: 'BUSY' };
   try {
@@ -1696,7 +1873,7 @@ function refreshStatus_() {
     var mg = readMgmt_(rows, snap.codeState || codeStateFromIndex_(snap.index), alerts), cs = codeStates_(mg, today, alerts);
     var hiRules = readHiRules_(), removedOk = jsonProp_('REMOVED_OK', []), changeRows = [], n = 0, archDays = Number(setting_('停用後封存天數')) || 180;
     snap.index.forEach(function (it) {
-      var before = statusText_(it);
+      var before = statusText_(it), k0 = statusKey_(it), a0 = JSON.stringify([it.eta, it.replaces, it.swapOk, it.hi, it.hiNote, it.orphanDone, it.archived]);
       if (it.orphan && removedOk.indexOf(it.id) >= 0) { it.status = '已停用'; it.stopDate = it.stopDate || today; it.orphanDone = true; }
       else if (!it.orphanDone) {
         var m = mergeCodes_(cs, it.codes);
@@ -1705,16 +1882,18 @@ function refreshStatus_() {
       }
       var hi = hiOf_(snap.items[it.id].f, it.codes, hiRules); it.hi = hi.v; it.hiNote = hi.note;
       it.archived = it.status === '已停用' && !!it.stopDate && daysBetween_(it.stopDate, today) >= archDays;
-      var mh = statusHash_(it), h = snap.hashes && snap.hashes[it.id];
+      if (k0 !== statusKey_(it) || a0 !== JSON.stringify([it.eta, it.replaces, it.swapOk, it.hi, it.hiNote, it.orphanDone, it.archived])) dirty++;
+      var h = snap.hashes && snap.hashes[it.id], mh = h && h.m && k0 === statusKey_(it) ? h.m : statusHash_(it);
       if (h && h.m !== mh) { n++; h.m = mh; it.updated = today; if (snap.updated) snap.updated[it.id] = today; changeRows.push([today, it.codes.join('、'), it.name, '狀態', before + ' → ' + statusText_(it), whoOf_(mg, it.codes)]); }
     });
+    if (keep && !dirty && !n) return { ok: true, version: snap.version, items: snap.index.length, added: 0, modified: 0, status: 0, removed: 0, warn: 0, same: true };
     var codeState = {}; Object.keys(cs).forEach(function (c) { codeState[c] = { status: cs[c].raw, stopDate: cs[c].stopDate || '' }; });
     snap.codeState = codeState; snap.alerts = alerts;
-    snap.version = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd-HHmmss') + '-R'; snap.syncedAt = new Date().toISOString();
+    snap.version = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd-HHmmss') + (keep ? '-S' : '-R'); if (!keep) snap.syncedAt = new Date().toISOString();
     snap.changes = recentChangesWith_(changeRows, 30);
-    var meta = getMeta_(); meta.held = null; publish_(snap, meta);
+    var meta = getMeta_(); if (!keep) meta.held = null; publish_(snap, meta);
     if (changeRows.length) { var chs = ensureTab_(TAB.CHANGES); chs.getRange(chs.getLastRow() + 1, 1, changeRows.length, 6).setValues(changeRows); }
-    ensureTab_(TAB.SYNCLOG).appendRow([new Date(), snap.version, snap.index.length, 0, n, 0, '', Math.round((Date.now() - t0) / 1000), '成功', '只更新狀態；內容固定為回復版' + (snap.rolledBackFrom ? ' ' + snap.rolledBackFrom : '') + '，未讀來源']);
+    ensureTab_(TAB.SYNCLOG).appendRow([new Date(), snap.version, snap.index.length, 0, n, 0, '', Math.round((Date.now() - t0) / 1000), '成功', keep ? '只更新狀態；內容沿用上一版，未讀來源' : '只更新狀態；內容固定為回復版' + (snap.rolledBackFrom ? ' ' + snap.rolledBackFrom : '') + '，未讀來源']);
     return { ok: true, version: snap.version, items: snap.index.length, added: 0, modified: 0, status: n, removed: 0, warn: 0, frozen: true };
   } catch (err) {
     console.error(err && err.stack || err);
@@ -1927,7 +2106,9 @@ function statusText_(it) {
 function failSync_(t0, msg, held) {
   try { ensureTab_(TAB.SYNCLOG).appendRow([new Date(), '', '', '', '', '', '', Math.round((Date.now() - t0) / 1000), held ? '未發布（沿用上一版）' : '失敗（沿用上一版）', msg]); } catch (e) {}
   var meta = getMeta_(); meta.lastError = msg; setMeta_(meta);
-  mailAdmins_('【藥物資訊查詢｜' + (held ? '同步未發布' : '同步失敗') + '】', msg + '\n\n網頁沿用上一版資料。處理方式見控制台「同步紀錄」分頁或網頁管理頁。');
+  /* 被擋住：同一原因只寄一次，發布成功後重新計 */
+  var hk = held ? sha_(msg).slice(0, 12) : '', pp = PropertiesService.getScriptProperties();
+  if (!held || pp.getProperty('HELD_MAILED') !== hk) { mailAdmins_('【藥物資訊查詢｜' + (held ? '同步未發布' : '同步失敗') + '】', msg + '\n\n內容沿用上一版；缺藥、停用等狀態不受影響，照常生效。\n處理：https://7110er.github.io/drug-info/#/admin'); if (held) pp.setProperty('HELD_MAILED', hk); }
   return { ok: false, error: held ? 'SYNC_HELD' : 'SYNC_FAILED', message: msg };
 }
 
@@ -2131,7 +2312,7 @@ function unitTop_(codeOwners) {
 function mailAdmins_(subject, body) {
   try {
     var to = uniq_(adminList_().concat(String(setting_('立即危害通知信箱') || '').split(/[,，、\s]+/).map(function (s) { return s.trim().toLowerCase(); }))).filter(function (s) { return /@/.test(s); });
-    if (to.length) MailApp.sendEmail(to.join(','), subject, body);
+    /* 2026-12-25 停止一般通知信，只留立即危害回報與「被擋住」（使用者 2026-12-25 裁決恢復後者）；還原見備份檔 */ if (to.length && /立即危害|同步未發布/.test(subject)) MailApp.sendEmail(to.join(','), subject, body);
   } catch (e) { console.error(e); }
 }
 
@@ -2372,9 +2553,9 @@ TAB_SPEC[TAB.LINT] = { head: ['檢查日', '處置代碼', '名稱', '欄', '規
 TAB_SPEC[TAB.HIRULE] = { head: ['處置代碼', '名稱', '裁定（Y／N／待確認）', '依據', '裁定者', '裁定日', '備註'], widths: [110, 320, 110, 340, 120, 100, 260] };
 TAB_SPEC[TAB.HELP] = { head: ['要做的事', '怎麼做', '多久生效'], widths: [180, 640, 200], seed: [
   ['新增品項', '在來源表「新手冊」加一列（處置代碼、名稱與內容）。網頁標示「新進品項」30 天。', '次日 05:00，或管理頁按「立即同步」'],
-  ['修改內容', '在來源表「新手冊」直接改該格。用法用量、劑量調整、禁忌、禁忌併用、警語、高警訊有異動時，當天寄信通知管理者。', '次日 05:00，或「立即同步」'],
+  ['修改內容', '在來源表「新手冊」直接改該格。用法用量、劑量調整、禁忌、禁忌併用、警語、高警訊有異動時，可在異動公告看修改前後對照。', '次日 05:00，或「立即同步」'],
   ['停用', '手機開網頁 › 選單「管理」› 搜尋品項 › 停用 › 填停用日（可填未來日期）與替代品項。多碼品項只停所選代碼。', '按下後約 30 秒'],
-  ['暫時缺藥／恢復供應', '管理頁 › 搜尋品項 › 暫時缺藥（可填預計恢復日，到期寄信提醒，不會自動恢復）；到貨後按「恢復供應」。', '按下後約 30 秒'],
+  ['暫時缺藥／恢復供應', '管理頁 › 搜尋品項 › 暫時缺藥（可填預計恢復日；到期會列在管理頁，不會自動恢復）；到貨後按「恢復供應」。', '按下後約 30 秒'],
   ['刪除', '在來源表刪列即可。網頁沿用最後內容 14 天並標示「來源已移除，待確認」，到期自動轉為已停用；要立即生效到管理頁按「確認移除」。一次刪超過 20 列會被擋下，需在管理頁確認後才發布。', '依上述'],
   ['換廠', '先在來源表加新品項一列並同步 › 管理頁 › 搜尋舊品項 › 換廠 › 輸入新代碼與舊品停用日。舊代碼搜尋仍先看到舊品，並提示核對手上包裝。', '按下後約 30 秒'],
   ['撤下錯誤內容', '管理頁 › 搜尋品項 › 撤下內容 › 選全部或某一區並寫原因。也可在「暫停顯示」分頁勾選。已開啟的頁面 1 分鐘內隱藏，複製與列印也會被擋。', '立即'],
@@ -2565,7 +2746,7 @@ function cached_(key, ttl, fn) {
   return v;
 }
 
-function withLock_(fn) {
+ /* ================================================================= * HB-P10 防空白（測試版 2026-12-25） * 基準＝上一次成功發布的快照（readSnapshot_／loadPrev_ 讀到的那份），只有發布成功才會換； * 「HB_BLANK_BASE」只存摘要與版本號供稽核（指令碼屬性單值上限約 9 KB，存不下 3,900 個代碼的逐碼基準）。 * 空白＝CONTENT_KEYS 全部無字。上一版就空白的代碼、已停用、待上架、來源已移除者不列入第 1 項。 * ================================================================= */ var HB_BLANK_RATIO = 0.20, HB_TEXT_DROP = 0.10, HB_BLANK_LIST_MAX = 40; /* tube（磨粉管灌）不計：線上 1b 步驟（1481–1486 行）會用院內品項總表補 row.f.tube，上一版快照含補值、本段在補值前計算，計入會把原本空白的代碼誤判為變空白 */ function hbContentN_(f) { var n = 0; if (f) CONTENT_KEYS.forEach(function (k) { if (k !== 'tube' && f[k]) n++; }); return n; } function hbBlankCheck_(rows, prev) { var out = { holds: [], codes: [], stat: null }; var cur = {}, base = {}, name = {}, off = {}; rows.forEach(function (r) { var n = hbContentN_(r.f); (r.codes || []).forEach(function (c) { if (cur[c] === undefined || n > cur[c]) cur[c] = n; }); }); var nCur = 0, nBlank = 0, curCells = 0; Object.keys(cur).forEach(function (c) { nCur++; curCells += cur[c]; }); if (!prev || !prev.index || !prev.items) { out.stat = { codes: nCur, blank: 0, cells: curCells, baseCells: 0, lost: 0 }; return out; } prev.index.forEach(function (p) { if (p.orphan) return; var it = prev.items[p.id]; if (!it) return; var n = hbContentN_(it.f); (p.codes || []).forEach(function (c) { if (base[c] === undefined || n > base[c]) base[c] = n; if (!name[c]) name[c] = String(p.name || ''); if (p.status === '已停用' || p.status === '待上架') off[c] = 1; }); }); var baseCells = 0, lost = []; Object.keys(base).forEach(function (c) { baseCells += base[c]; }); Object.keys(cur).forEach(function (c) { if (!cur[c] && !off[c]) nBlank++; }); Object.keys(base).sort().forEach(function (c) { if (!base[c] || off[c]) return; if (cur[c] === undefined) lost.push({ c: c, why: '工作表1 已無此代碼' }); else if (!cur[c]) lost.push({ c: c, why: '整列空白' }); }); if (lost.length) { var show = lost.slice(0, HB_BLANK_LIST_MAX).map(function (x) { return x.c + (name[x.c] ? ' ' + name[x.c].slice(0, 24) : '') + '（' + x.why + '）'; }); out.holds.push('防空白：下列 ' + lost.length + ' 個代碼上一版有內容，這次在工作表1 整列空白或已不在：' + show.join('、') + (lost.length > HB_BLANK_LIST_MAX ? ' 等' : '') + '。若確定要停用或刪除，請到管理頁按「確認後發布」'); } if (nCur && nBlank / nCur > HB_BLANK_RATIO) out.holds.push('防空白：工作表1 有 ' + nBlank + '／' + nCur + ' 個代碼內容整列空白（超過 20%），可能匯入不完整'); if (baseCells && curCells < baseCells * (1 - HB_TEXT_DROP)) out.holds.push('防空白：有內容的欄位數由上一版 ' + baseCells + ' 降到 ' + curCells + '（減少超過 10%），可能匯入不完整'); out.codes = lost.map(function (x) { return x.c; }); out.stat = { prevVer: prev.version || '', codes: nCur, blank: nBlank, cells: curCells, baseCells: baseCells, lost: lost.length }; try { PropertiesService.getScriptProperties().setProperty('HB_BLANK_LAST', JSON.stringify({ at: new Date().toISOString(), stat: out.stat, lost: lost.slice(0, 150) }).slice(0, 8500)); } catch (e) {} return out; } function hbBlankBaseSave_(hb, version) { if (!hb || !hb.stat) return; PropertiesService.getScriptProperties().setProperty('HB_BLANK_BASE', JSON.stringify({ at: new Date().toISOString(), version: version, codes: hb.stat.codes, blank: hb.stat.blank, cells: hb.stat.cells })); } function withLock_(fn) {
   var l = LockService.getScriptLock();
   if (!l.tryLock(20000)) throw new Error('SERVER_BUSY');
   try { return fn(); } finally { l.releaseLock(); }
