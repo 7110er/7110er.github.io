@@ -1,9 +1,9 @@
-/* 院內藥物資訊查詢系統｜cmp 模組 2.1.0；需由 app.js 載入 */
+/* 院內藥物資訊查詢系統｜cmp 模組 3.0.0；需由 app.js 載入 */
 window.DIM = window.DIM || {};
 window.DIM.cmp = window.DIM.cmp || function (X) {
   'use strict';
   if (window.DIM.cmp._x === X) return window.DIM.cmp._e;
-  var $ = X.$, $$ = X.$$, ansBody = X.ansBody, api = X.api, badges = X.badges, ckAny = X.ckAny, ckCell = X.ckCell, ckGet = X.ckGet, ckKeys = X.ckKeys, ckStateText = X.ckStateText, closeModal = X.closeModal, cmpCustom = X.cmpCustom, cmpDefaultKeys = X.cmpDefaultKeys, cmpDeptSet = X.cmpDeptSet, cmpHref = X.cmpHref, cmpKeysSave = X.cmpKeysSave, cmpLoad = X.cmpLoad, cmpMax = X.cmpMax, cmpMember = X.cmpMember, cmpOk = X.cmpOk, cmpPresets = X.cmpPresets, cmpRoleKeys = X.cmpRoleKeys, cmpSave = X.cmpSave, cmpShared = X.cmpShared, cmpStore = X.cmpStore, cmpTitle = X.cmpTitle, codeTx = X.codeTx, copyText = X.copyText, directHit = X.directHit, errText = X.errText, feat = X.feat, ic = X.ic, modal = X.modal, needItems = X.needItems, nm = X.nm, norm = X.norm, openReport = X.openReport, openX = X.openX, route = X.route, routeChip = X.routeChip, routeNote = X.routeNote, search = X.search, secOf = X.secOf, setMain = X.setMain, toast = X.toast, track = X.track, ui = X.ui, viewHome = X.viewHome, wireAns = X.wireAns, xEntries = X.xEntries, CK = X.CK, CK_BY = X.CK_BY, CK_LENS = X.CK_LENS, CMP_MAX = X.CMP_MAX, F = X.F, FIELD_SEC = X.FIELD_SEC, LENSES = X.LENSES, MU_MAX = X.MU_MAX, S = X.S, SECTIONS = X.SECTIONS, esc = X.esc;
+  var $ = X.$, $$ = X.$$, ib = X.ib, ansBody = X.ansBody, api = X.api, badges = X.badges, ckAny = X.ckAny, ckCell = X.ckCell, ckGet = X.ckGet, ckKeys = X.ckKeys, ckStateText = X.ckStateText, closeModal = X.closeModal, cmpCustom = X.cmpCustom, cmpDefaultKeys = X.cmpDefaultKeys, cmpDeptSet = X.cmpDeptSet, cmpHref = X.cmpHref, cmpKeysSave = X.cmpKeysSave, cmpLoad = X.cmpLoad, cmpMax = X.cmpMax, cmpMember = X.cmpMember, cmpOk = X.cmpOk, cmpPresets = X.cmpPresets, cmpRoleKeys = X.cmpRoleKeys, cmpSave = X.cmpSave, cmpShared = X.cmpShared, cmpStore = X.cmpStore, cmpTitle = X.cmpTitle, codeTx = X.codeTx, copyText = X.copyText, directHit = X.directHit, errText = X.errText, feat = X.feat, ic = X.ic, modal = X.modal, needItems = X.needItems, nm = X.nm, norm = X.norm, openReport = X.openReport, openX = X.openX, route = X.route, routeChip = X.routeChip, routeNote = X.routeNote, search = X.search, secOf = X.secOf, setMain = X.setMain, toast = X.toast, track = X.track, ui = X.ui, viewHome = X.viewHome, wireAns = X.wireAns, xEntries = X.xEntries, CK = X.CK, CK_BY = X.CK_BY, CK_LENS = X.CK_LENS, CMP_MAX = X.CMP_MAX, F = X.F, FIELD_SEC = X.FIELD_SEC, LENSES = X.LENSES, MU_MAX = X.MU_MAX, S = X.S, SECTIONS = X.SECTIONS, esc = X.esc;
   var MU_K = ['renal', 'liver', 'preg', 'ddi', 'tube', 'compat', 'older', 'stop', 'dose', 'store'];
   /* 並排比較（整併後）：4 個以內可一次看多個主題；超過 4 個，或選「一次一個主題」，逐藥列出同一主題 */
   function viewSide(idStr, keyStr) {
@@ -85,7 +85,7 @@ window.DIM.cmp = window.DIM.cmp || function (X) {
       var b = S.items[o.id], pg = b && b.f && b.f.preg ? String(b.f.preg).split('\n')[0].slice(0, 40) : '';
       return '<div class="ckcell"><div class="ckname">' + esc(o.name) + '</div><div class="rmeta">' + ((routeChip(o) + badges(o, true) + (pg ? '<span class="chip">懷孕分級 ' + esc(pg) + '</span>' : '')) || '<span class="muted small">沒有特別標記</span>') + '</div></div>';
     }).join('') + '</div></section>';
-    var shown = keys.slice(), none = [];
+    h += '<!--sd-->'; var shown = keys.slice(), none = [];
     if (shown.indexOf('similar') < 0 && its.some(function (o) { return ckCell(o, CK_BY.similar).state === 'ok'; })) shown.unshift('similar');
     shown.forEach(function (k) {
       var c = CK_BY[k], cells = its.map(function (o) { return ckCell(o, c); });
@@ -99,9 +99,9 @@ window.DIM.cmp = window.DIM.cmp || function (X) {
             '<div class="ckbody' + (long ? ' clip' : '') + '">' + codeTx(p.text, p.f, o.id) + '</div>' + (long ? '<button type="button" class="ckmore" data-more="1">顯示全文</button>' : '');
         }).join('');
         var fld = (x.parts[0] || c.src[0]).f;
-        var tools = '<div class="cktools">' + (x.state === 'held' || x.state === 'sus' ? '' : '<a href="#/item/' + encodeURIComponent(o.id) + '/' + fld + '">看整欄原文</a>') +
-          (S.x && xEntries(o, fld).length ? '<button type="button" class="xi" data-cx="' + esc(o.id) + '|' + fld + '" aria-label="' + esc(o.name + '｜' + c.n + '：查外部資料庫') + '">ⓘ 查資料庫</button>' : '') +
-          '<button type="button" data-crep="' + esc(o.id) + '|' + fld + '">回報疑義</button></div>';
+        var tools = '<div class="cktools">' + (x.state === 'held' || x.state === 'sus' ? '' : '<a href="#/item/' + encodeURIComponent(o.id) + '/' + fld + '" class="ib" title="看整欄原文" aria-label="' + esc(o.name + '｜' + c.n + '：看整欄原文') + '">' + ic('raw') + '</a>') +
+          (S.x && xEntries(o, fld).length ? ib('db', '查資料庫', 'data-cx="' + esc(o.id) + '|' + fld + '"', 'xi') : '') +
+          ib('flag', '回報疑義', 'data-crep="' + esc(o.id) + '|' + fld + '"') + '</div>';
         return '<div class="ckcell">' + (hideName ? '' : '<div class="ckname">' + esc(o.name) + '</div>') + body + tools + '</div>';
       };
       if (allSame) { same++; h += '<section class="ck same" data-k="' + k + '"><details><summary><h2>' + esc(c.n) + '</h2><span class="chip ok">' + n + ' 個品項內容相同</span></summary><div class="ckrow one">' + cellHtml(its[0], cells[0], true) + '</div></details></section>'; }
@@ -112,10 +112,12 @@ window.DIM.cmp = window.DIM.cmp || function (X) {
       var stop = x.c.k === 'periop' && keys.indexOf('stop') < 0 && its.some(function (o) { return ckCell(o, ckGet('stop')).state === 'ok'; });
       return '<li><div><b>' + esc(x.c.n) + '</b>：' + (one ? esc(tx[0]) : its.map(function (o, i) { return esc(o.name) + '－' + esc(tx[i]); }).join('；')) + (stop ? ' <button type="button" class="btn small" data-ckadd="stop">改看「停藥」</button>' : '') + '</div></li>';
     }).join('') + '</ul></section>';
+    h = h.replace('<!--sd-->', same || none.length ? '<label class="check sd"><input type="checkbox" id="onlyDiff"' + (S.cmpDiff ? ' checked' : '') + '> 只看有差異的項目<span class="muted small">（另 ' + (same + none.length) + ' 項文字相同或都沒有資料）</span></label>' : '');
     h += '<div class="linkrow mt"><button type="button" class="btn" id="cmpCopy">複製比較結果</button><button type="button" class="btn" id="cmpShare">複製分享連結</button><button type="button" class="btn" id="cmpPrint">列印</button></div>' +
       '<p class="muted small">資料版本 ' + esc(S.version) + '。分享連結只含處置代碼與項目，對方須登入才看得到內容。</p></div>';
     setMain(h, cmpTitle());
     wireCmp(ids, keys); cmpSwipe();
+    var od = $('#onlyDiff'), dv = function () { $('.cmpv').classList.toggle('od', !!S.cmpDiff); }; if (od) { dv(); od.onchange = function () { S.cmpDiff = od.checked; dv(); }; }
     var sig = ids.join() + '|' + keys.join();
     if (!S._keep && S._cmpSig !== sig) {
       S._cmpSig = sig;

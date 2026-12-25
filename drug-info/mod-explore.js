@@ -1,4 +1,4 @@
-/* 院內藥物資訊查詢系統｜explore 模組 2.1.0；需由 app.js 載入 */
+/* 院內藥物資訊查詢系統｜explore 模組 3.0.0；需由 app.js 載入 */
 window.DIM = window.DIM || {};
 window.DIM.explore = window.DIM.explore || function (X) {
   'use strict';
@@ -100,7 +100,7 @@ window.DIM.explore = window.DIM.explore || function (X) {
     var it = function (c) { return (S.byCode[norm(c)] || [])[0]; }, nm = function (x) { var o = it(x.k); return o ? '<a href="#/item/' + encodeURIComponent(o.id) + '">' + esc(o.name) + '</a>' : esc(x.k); }, ck = function (x) { var c = ckAny(x.k); return esc(c ? c.n : x.k); };
     var rank = function (t, l, fn, note) { return l.length ? '<section><h2 class="sec">' + t + '</h2>' + (note ? '<p class="muted small">' + note + '</p>' : '') + '<ol class="rank">' + l.map(function (x) { return '<li><span>' + fn(x) + '</span><span class="muted small">' + x.n + ' 次</span><span class="bar" style="--w:' + Math.round(100 * x.n / l[0].n) + '"><i></i></span></li>'; }).join('') + '</ol></section>' : ''; };
     return !r.unit ? '<div class="empty-state">尚未設定單位。請在選單「我的資料」填寫單位（科別或場域）。</div>' : r.few ? '<div class="empty-state">' + esc(r.unit) + '近 30 日查詢 ' + r.total + ' 次，未滿 30 次不顯示內容。</div>' :
-        '<div class="kpi"><div><b>' + r.total + '</b>近 30 日查詢次數</div></div><div class="two">' + rank('最常查的品項', r.items, nm) + rank('最常比較的品項', r.cmp, nm) + rank('最常看的比較項目', r.keys, ck) + rank('最常遇到空白的項目', r.nil, ck, '查到但手冊尚未建置該段，可作為補寫順序的參考。') + '</div>';
+        '<div class="kpi"><div><b>' + r.total + '</b>近 30 日查詢次數</div></div><div class="two">' + rank('最常查的品項', r.items, nm) + rank('最常比較的品項', r.cmp, nm) + rank('最常看的比較項目', r.keys, ck) + rank('最常遇到空白的項目', r.nil, ck, '查到但手冊未記載該段，可作為補寫順序的參考。') + '</div>';
   }
   function unitBox(name) {
     var h = location.hash, b = $('#unitBox'); if (!b) return;
