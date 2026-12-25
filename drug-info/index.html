@@ -10,7 +10,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#173e74">
 <link rel="preload" href="fonts/ahn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=2.0.0">
+<link rel="stylesheet" href="style.css?v=2.1.0">
 </head>
 <body>
 <a class="skip" href="#main">跳到主要內容</a>
@@ -50,14 +50,17 @@
     </nav>
     <div id="menu" class="menu" hidden>
       <a href="#/fav" data-ic="star">我的常用藥</a>
-      <a href="#/browse" data-ic="dept">依常見問題、科別或場域</a>
-      <a href="#/cmp" id="menuCmp" data-ic="cmp" hidden>同類比較</a>
+      <a href="#/browse" id="menuBrowse" data-ic="dept" hidden>依常見問題、科別或場域</a>
+      <a href="#/class/all" id="menuClass" data-ic="map" hidden>藥品分類</a>
+      <a href="#/mine" id="menuMine" data-ic="dept" hidden>本單位</a>
+      <a href="#/cmp" id="menuCmp" data-ic="cmp" hidden><span>同類比較</span></a>
       <a href="#/multi" id="menuMulti" data-ic="multi" hidden>多藥同看</a>
       <a href="#/map" id="menuMap" data-ic="map" hidden>藥品地圖</a>
-      <a href="#/learn" id="menuLearn" data-ic="learn" hidden>複習與學習路徑</a>
+      <a href="#/learn" id="menuLearn" data-ic="learn" hidden><span>複習與學習路徑</span></a>
       <a href="#/unit" id="menuUnit" data-ic="report" hidden>單位月報</a>
       <a href="#/changes" data-ic="bell">異動公告</a>
-      <a href="#/myreports" data-ic="flag">我的回報</a>
+      <a href="#/myreports" id="menuRep" data-ic="flag" hidden>我的回報</a>
+      <a href="#/me" id="menuMe" data-ic="user" hidden>我的資料與回報</a>
       <a href="#/checks" id="menuChecks" data-ic="list" hidden>資料完整度（藥師）</a>
       <a href="#/admin" id="menuAdmin" data-ic="gear" hidden>管理</a>
       <button type="button" id="btnProfile" data-ic="user">我的資料</button>
@@ -84,6 +87,6 @@
 <div id="printArea"></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=2.0.0"></script>
+<script src="app.js?v=2.1.0"></script>
 </body>
 </html>

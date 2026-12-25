@@ -1,9 +1,9 @@
-/* 院內藥物資訊查詢系統｜admin 模組 2.0.0；需由 app.js 載入 */
+/* 院內藥物資訊查詢系統｜admin 模組 2.1.0；需由 app.js 載入 */
 window.DIM = window.DIM || {};
 window.DIM.admin = window.DIM.admin || function (X) {
   'use strict';
   if (window.DIM.admin._x === X) return window.DIM.admin._e;
-  var $ = X.$, $$ = X.$$, CK = X.CK, S = X.S, SECTIONS = X.SECTIONS, api = X.api, applyBoot = X.applyBoot, badges = X.badges, check = X.check, checksBlock = X.checksBlock, ckCell = X.ckCell, ckGet = X.ckGet, closeModal = X.closeModal, cmpGroups = X.cmpGroups, codeChips = X.codeChips, deptMatch = X.deptMatch, errText = X.errText, esc = X.esc, feat = X.feat, fmtTime = X.fmtTime, hasRange = X.hasRange, isLive = X.isLive, kwMatch = X.kwMatch, loadAll = X.loadAll, loadChanged = X.loadChanged, loadX = X.loadX, modal = X.modal, norm = X.norm, search = X.search, setMain = X.setMain, start = X.start, toast = X.toast, ui = X.ui, viewHome = X.viewHome;
+  var $ = X.$, $$ = X.$$, CK = X.CK, S = X.S, SECTIONS = X.SECTIONS, api = X.api, applyBoot = X.applyBoot, badges = X.badges, check = X.check, checksBlock = X.checksBlock, ckCell = X.ckCell, ckGet = X.ckGet, closeModal = X.closeModal, cmpGroups = X.cmpGroups, codeChips = X.codeChips, deptMatch = X.deptMatch, errText = X.errText, esc = X.esc, feat = X.feat, fmtTime = X.fmtTime, hasRange = X.hasRange, isLive = X.isLive, kwMatch = X.kwMatch, loadAll = X.loadAll, loadChanged = X.loadChanged, loadX = X.loadX, modal = X.modal, norm = X.norm, search = X.search, setMain = X.setMain, start = X.start, toast = X.toast, ui = X.ui, viewHome = X.viewHome, names = X.names, nmScan = X.nmScan, NM_FORM = X.NM_FORM, NM_SALT = X.NM_SALT, NM_SKIP = X.NM_SKIP, NM_STOP = X.NM_STOP, NM_SYN = X.NM_SYN;
   var OPS = {
     stop: { name: '停用', fields: [['date', '停用日（留空＝今天；可填未來日期，到日自動生效）', 'date'], ['replaceBy', '替代品項代碼（選填，必須是院內使用中代碼）', 'text'], ['notice', '公告文字（選填）', 'text']] },
     short: { name: '暫時缺藥', fields: [['notice', '公告文字（例：缺貨中，請改開 ○○）', 'text'], ['eta', '預計恢復日（選填，到期寄信提醒，不會自動恢復）', 'date'], ['replaceBy', '替代品項代碼（選填）', 'text']] },
@@ -14,6 +14,33 @@ window.DIM.admin = window.DIM.admin || function (X) {
     unhold: { name: '恢復顯示', fields: [['section', '範圍', 'section']] }
   };
 
+  /* 管理頁用：連結涵蓋與「像藥名但沒有連結」的字 */
+  function nmReport() {
+    var n = 0, c = 0, its = 0, miss = {}, N = names(), suf = /(amab|umab|imab|zumab|tinib|ciclib|parib|rafenib|metinib|vir|cillin|cef[a-z]+|mycin|micin|floxacin|cycline|azole|statin|sartan|prazole|dipine|olol|pril|gliptin|gliflozin|glutide|triptan|setron|caine|zepam|zolam|barbital|azine|apine|idone|triptyline|oxetine|platin|taxel|rubicin|tecan|trexate|parin|xaban|grel|thiazide|semide|lukast|terol|sone|solone|dronate|fibrate|profen|coxib|oxicam|curium|curonium|stigmine|phylline|racetam|gabalin|gabatrin|afil|osin|steride|amide|amine|idine|olone|ofen|itin|ozole|imus|citabine|trabine|poetin|grastim|penem|bactam)$/;
+    S.index.forEach(function (it) {
+      var b = S.items[it.id]; if (!b || !b.f || !isLive(it)) return; var got = 0;
+      Object.keys(b.f).forEach(function (k) {
+        if (NM_SKIP[k]) return; var t = String(b.f[k] || ''), r = nmScan(t, it.id), p = 0, rest = '';
+        r.forEach(function (x) { if (x.c) c++; else n++; got = 1; rest += t.slice(p, x.s) + ' '; p = x.e; }); rest += t.slice(p);
+        var seen = {}; (rest.match(/[A-Za-z][a-z]{5,}/g) || []).forEach(function (w) { w = w.toLowerCase(); if (!suf.test(w) || N.m.has(w) || NM_STOP.indexOf(w) >= 0 || NM_SALT.test(w) || NM_FORM.test(w) || seen[w]) return; seen[w] = 1; miss[w] = (miss[w] || 0) + 1; });
+      });
+      its += got;
+    });
+    return { n: n, c: c, items: its, names: N.m.size, miss: Object.keys(miss).filter(function (w) { return miss[w] >= 5; }).sort(function (a, b) { return miss[b] - miss[a] || (a < b ? -1 : 1); }).map(function (w) { return [w, miss[w], NM_SYN.some(function (g) { return g.indexOf(w) >= 0 && g.some(function (y) { return N.m.has(y); }); })]; }) };
+  }
+  function nmSyn() { var m = names().m; return NM_SYN.map(function (g) { var h = g.filter(function (x) { return m.has(x) && !names().syn[x]; }); return { g: g, have: h }; }).filter(function (x) { return x.have.length && x.have.length < x.g.length; }); }
+  /* 藥名連結檢查：在這台裝置上計算，不寫試算表 */
+  function wireNm() {
+    var b = $('#nmChk'); if (!b) return;
+    b.onclick = function () {
+      if (!S.allLoaded) return toast('內容載入中，請稍候再按');
+      var r = nmReport(), sy = nmSyn(), on = feat('syn'), chips = function (l) { return l.map(function (x) { return '<span class="chip">' + x + '</span>'; }).join(' '); };
+      $('#nmBox').innerHTML = '<div class="kpi"><div><b>' + r.n + '</b>處藥名可點開</div><div><b>' + r.c + '</b>處代碼可點開</div><div><b>' + r.items + '</b>個品項含有連結</div><div><b>' + r.names + '</b>個可辨識的名稱</div></div>' +
+        '<details class="atcg"><summary>像藥名但沒有連結<span class="muted small">｜' + r.miss.length + ' 個字</span></summary><p class="muted small">出現在 5 個以上欄位、字尾像藥名，但對不到院內品項。多數是院內沒有的藥；若其實有，請核對新手冊「名稱」欄的拼法。</p><p>' + chips(r.miss.slice(0, 200).map(function (x) { return esc(x[0]) + ' ' + x[1] + (x[2] ? '（可由別名對照連結）' : ''); })) + '</p></details>' +
+        '<details class="atcg"><summary>別名對照<span class="muted small">｜' + sy.length + ' 組，' + (on ? '已啟用' : '未啟用') + '</span></summary><p class="muted small">同一成分的不同英文寫法，由程式草擬。請藥師逐組確認；都正確時，到下方「功能開關」把「藥名別名對照」改為「全部」。</p><ul class="plain">' + sy.map(function (x) { return '<li>' + esc(x.g.join('＝')) + '<span class="muted small">　院內用：' + esc(x.have.join('、')) + '</span></li>'; }).join('') + '</ul></details>' +
+        '<details class="atcg"><summary>不連結的字<span class="muted small">｜' + NM_STOP.length + ' 個</span></summary><p class="muted small">會和一般英文字、檢驗項目或營養素混淆，單獨出現時不連結；少於 5 個字母的名稱也不連結。</p><p class="small">' + esc(NM_STOP.join('、')) + '</p></details>';
+    };
+  }
   function viewAdmin(sub) {
     if (!S.boot.user.isAdmin) return viewHome();
     setMain('<h1 class="page">管理</h1><div class="loading" role="status"><span class="sr">載入中</span><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>', '管理');
@@ -51,7 +78,7 @@ window.DIM.admin = window.DIM.admin || function (X) {
           return '<div class="featrow"><div><b>' + esc(x.name) + '</b><div class="muted small">近 30 天點 ' + x.clicks + ' 次；近 7 天失效回報 ' + x.bad + ' 件' + (x.bad >= 3 ? '，<b>建議先改為只用搜尋</b>' : '') + '</div></div><div class="linkrow">' + ['直達', '只用搜尋', '隱藏'].map(function (v) { return '<button type="button" class="btn small' + (x.mode === v ? ' primary' : '') + '" aria-pressed="' + (x.mode === v) + '" data-xmode="' + x.k + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
         }).join('') + (t.xdb.missN ? '<details><summary>待對照（' + t.xdb.missN + '）</summary><p>' + t.xdb.miss.map(function (m) { return esc(m.key) + ' ' + esc(m.name); }).join('、') + '</p></details>' : '') : '') +
         deptCheckHtml(t.depts || []) + (t.cmp ? cmpAdminHtml(t.cmp) : '') +
-        perfHtml(t.perf) + '<h2 class="sec">功能開關</h2><p class="muted small">「管理者」＝只有管理者看得到，試用確認後再開放給全部人。</p>' + (t.features || []).map(function (f) {
+        perfHtml(t.perf) + '<h2 class="sec">藥名連結</h2><p class="muted small">名單每次同步後自動更新，新增或停用品項不需要另外設定。</p><p><button type="button" class="btn" id="nmChk">檢查連結涵蓋</button> <a class="btn" href="#/checks">資料完整度</a></p><div id="nmBox"></div><h2 class="sec">功能開關</h2><p class="muted small">「管理者」＝只有管理者看得到，試用確認後再開放給全部人。</p>' + (t.features || []).map(function (f) {
           return '<div class="featrow"><div><b>' + esc(f.name) + '</b><div class="muted small">' + esc(f.note) + '</div></div><div class="linkrow">' + ['全部', '管理者', '關閉'].map(function (v) { return '<button type="button" class="btn small' + (f.value === v ? ' primary' : '') + '" aria-pressed="' + (f.value === v) + '" data-feat="' + f.key + '" data-val="' + v + '">' + v + '</button>'; }).join('') + '</div></div>';
         }).join('') +
         (t.aux ? '<h2 class="sec">輔助資料與寫法檢核</h2><p>有 ATC ' + t.aux.atc + '、中文商品名 ' + t.aux.cn + '、食藥署仿單 ' + t.aux.lic + '（共 ' + t.aux.total + ' 品項）。寫法問題 A 級 ' + t.aux.lint[0] + '、B 級 ' + t.aux.lint[1] + '、C 級 ' + t.aux.lint[2] + ' 筆，明細在控制台「撰寫檢核」分頁。</p>' : '') +
@@ -97,6 +124,7 @@ window.DIM.admin = window.DIM.admin || function (X) {
     $$('[data-xmode]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('admin_xdb', { op: 'mode', src: b.dataset.xmode, value: b.dataset.val }).then(function (r) { return loadX().then(function () { return afterAdmin(r); }); }).catch(function (e) { b.disabled = false; toast(errText(e)); }); }; });
     $$('[data-alias]').forEach(function (b) { b.onclick = function () { aliasModal(b.dataset.alias); }; });
     wireCmpAdmin(t);
+      wireNm();
     $('#btnSync').onclick = function () {
       var b = this; b.disabled = true; b.textContent = '同步中…（約 30–60 秒）';
       api('admin_sync').then(function (r) { toast(r.ok ? '同步完成：' + r.items + ' 項' : '未發布：' + (r.message || r.error)); return api('boot').then(function (bt) { applyBoot(bt); S.items = {}; return loadAll(); }); })

@@ -1,9 +1,9 @@
-/* 院內藥物資訊查詢系統｜learn 模組 2.0.0；需由 app.js 載入 */
+/* 院內藥物資訊查詢系統｜learn 模組 2.1.0；需由 app.js 載入 */
 window.DIM = window.DIM || {};
 window.DIM.learn = window.DIM.learn || function (X) {
   'use strict';
   if (window.DIM.learn._x === X) return window.DIM.learn._e;
-  var $ = X.$, $$ = X.$$, ATC2 = X.ATC2, ATC3 = X.ATC3, F = X.F, S = X.S, ckAny = X.ckAny, ckCell = X.ckCell, closeModal = X.closeModal, cmpDepts = X.cmpDepts, cmpReps = X.cmpReps, codeTx = X.codeTx, deptByName = X.deptByName, deptMatch = X.deptMatch, drawBottom = X.drawBottom, dueL = X.dueL, errText = X.errText, esc = X.esc, feat = X.feat, fuText = X.fuText, h32 = X.h32, has = X.has, hasRange = X.hasRange, ic = X.ic, isCombo = X.isCombo, isLive = X.isLive, lAdd = X.lAdd, lGet = X.lGet, lPut = X.lPut, lText = X.lText, modal = X.modal, needItems = X.needItems, norm = X.norm, openReport = X.openReport, routeChip = X.routeChip, secOf = X.secOf, setMain = X.setMain, tday = X.tday, toast = X.toast, ui = X.ui;
+  var $ = X.$, $$ = X.$$, ATC2 = X.ATC2, ATC3 = X.ATC3, F = X.F, S = X.S, ckAny = X.ckAny, ckCell = X.ckCell, closeModal = X.closeModal, cmpDepts = X.cmpDepts, cmpReps = X.cmpReps, codeTx = X.codeTx, deptByName = X.deptByName, deptMatch = X.deptMatch, drawBottom = X.drawBottom, dueL = X.dueL, errText = X.errText, esc = X.esc, feat = X.feat, fuText = X.fuText, h32 = X.h32, has = X.has, hasRange = X.hasRange, classHref = X.classHref, myUnit = X.myUnit, ic = X.ic, isCombo = X.isCombo, isLive = X.isLive, lAdd = X.lAdd, lGet = X.lGet, lPut = X.lPut, lText = X.lText, modal = X.modal, needItems = X.needItems, norm = X.norm, openReport = X.openReport, routeChip = X.routeChip, secOf = X.secOf, setMain = X.setMain, tday = X.tday, toast = X.toast, ui = X.ui;
   /* =========================================================
    * 複習與學習路徑：卡片背面是手冊原文；不產生新文字
    * 排程：記得 → 1、3、7、21、60 天；忘了 → 回到第一個間隔
@@ -17,8 +17,8 @@ window.DIM.learn = window.DIM.learn || function (X) {
   function log(o, ok) { var t = tday(), l = o.log || (o.log = {}); l[t] = l[t] || [0, 0]; l[t][0]++; if (ok) l[t][1]++; var cut = tday(-90); Object.keys(l).forEach(function (d) { if (d < cut) delete l[d]; }); }
   function viewLearn(sub, arg) {
     if (sub === 'go') return session();
-    if (sub === 'flag') return quiz(flagQ, '標記題', 'lflag');
-    if (sub === 'cloze' && feat('cloze')) return quiz(clozeQ, '辨識題（試用）', 'lclz');
+    if (sub === 'flag') return quiz(flagQ, '高警訊與冷藏小測驗', 'lflag');
+    if (sub === 'cloze' && feat('cloze')) return quiz(clozeQ, '看原文猜藥名（試用）', 'lclz');
     if (sub === 'path') return path(arg);
     if (sub === 'list') return cards();
     home();
@@ -27,11 +27,12 @@ window.DIM.learn = window.DIM.learn || function (X) {
   function home() {
     var o = lGet(), ids = Object.keys(o.c), due = dueL().length, ok = ids.filter(function (k) { return o.c[k].i >= 3; }).length, l = o.log || {}, wk = Object.keys(l).filter(function (d) { return d > tday(-7); }), a = wk.reduce(function (x, d) { return x + l[d][0]; }, 0);
     var ds = cmpDepts().filter(function (n) { var d = deptByName(n); return d && hasRange(d); }), all = (S.boot.depts || []).filter(function (d) { return d.type === '科別' && hasRange(d); });
-    setMain('<h1 class="page">複習與學習路徑</h1><p class="muted">正面是藥名與主題，先回想，再看手冊原文，由你自己判斷記得與否。' + (S.shared ? '這是共用電腦，登出後不保留紀錄。' : '紀錄只存在這台裝置，換裝置不會同步，也不作為考核依據。') + '</p>' +
-      '<div class="today"><p>' + (due ? '<strong>' + due + '</strong> 張到期，這次練 ' + Math.min(MAXN, due) + ' 張' : ids.length ? '今天沒有到期的卡片' : '還沒有卡片。可以從下面的學習路徑開始，或在藥品頁按「加入複習」。') + '</p>' + (due ? '<a class="btn primary" href="#/learn/go">開始複習</a>' : '') + '<a class="btn" href="#/learn/flag">標記題 5 題</a>' + (feat('cloze') ? '<a class="btn" href="#/learn/cloze">辨識題（試用）</a>' : '') + '</div>' +
+    setMain('<h1 class="page">' + (feat('nav') ? '複習' : '複習與學習路徑') + '</h1><p class="muted">正面是藥名與主題，先回想，再看手冊原文，由你自己判斷記得與否。' + (S.shared ? '這是共用電腦，登出後不保留紀錄。' : '紀錄只存在這台裝置，換裝置不會同步，也不作為考核依據。') + '</p>' +
+      '<div class="today"><p>' + (due ? '<strong>' + due + '</strong> 張到期，這次練 ' + Math.min(MAXN, due) + ' 張' : ids.length ? '今天沒有到期的卡片' : '還沒有卡片。可以從下面開始，或在藥品頁按「加入複習」。') + '</p>' + (due ? '<a class="btn primary" href="#/learn/go">開始複習</a>' : '') + '<a class="btn" href="#/learn/flag">高警訊與冷藏小測驗 5 題</a>' + (feat('cloze') ? '<a class="btn" href="#/learn/cloze">看原文猜藥名（試用）</a>' : '') + '</div>' +
       (ids.length ? '<div class="kpi"><div><b>' + ids.length + '</b>張卡片</div><div><b>' + ok + '</b>張已記得 3 次以上</div><div><b>' + a + '</b>題，近 7 天作答</div></div><p class="small"><a href="#/learn/list">看全部卡片</a></p>' : '') +
-      '<h2 class="sec">學習路徑</h2><p class="muted small">依科別的 ATC 範圍分群，逐群練習該科常用藥的用法用量與本科重點。</p><div class="linkrow">' + ds.map(function (n) { return '<a class="btn primary" href="#/learn/path/' + encodeURIComponent(n) + '">' + esc(n) + '</a>'; }).join('') + '<label for="lpSel" class="sr">選擇科別</label><select id="lpSel" class="btn"><option value="">選擇其他科別…</option>' + all.map(function (d) { return '<option>' + esc(d.name) + '</option>'; }).join('') + '</select></div>', '複習');
-    $('#lpSel').onchange = function () { if (this.value) location.hash = '#/learn/path/' + encodeURIComponent(this.value); };
+      (feat('nav') ? '<h2 class="sec">依類別練習</h2><p class="muted small">在「藥品分類」選「我的複習進度」，可以看各類記得多少，並把一整類加入複習。</p><p><a class="btn" id="lCls" href="' + classHref(myUnit() || 'all') + '">看我的複習進度</a></p>' : '<h2 class="sec">學習路徑</h2><p class="muted small">依科別的藥理分類，逐群練習該科常用藥的用法用量與本科重點。</p><div class="linkrow">' + ds.map(function (n) { return '<a class="btn primary" href="#/learn/path/' + encodeURIComponent(n) + '">' + esc(n) + '</a>'; }).join('') + '<label for="lpSel" class="sr">選擇科別</label><select id="lpSel" class="btn"><option value="">選擇其他科別…</option>' + all.map(function (d) { return '<option>' + esc(d.name) + '</option>'; }).join('') + '</select></div>'), '複習');
+    var lc = $('#lCls'); if (lc) lc.onclick = function () { S._lay = 'learn'; };
+    if ($('#lpSel')) $('#lpSel').onchange = function () { if (this.value) location.hash = '#/learn/path/' + encodeURIComponent(this.value); };
   }
   function cards() {
     var o = lGet(), ids = Object.keys(o.c).sort(function (a, b) { return o.c[a].d < o.c[b].d ? -1 : 1; });
@@ -64,7 +65,7 @@ window.DIM.learn = window.DIM.learn || function (X) {
       }
       var sec = secOf(t.c.src[0].f), chg = o.c[id] && o.c[id].h !== h32(t.x.text), f = t.x.parts[0].f;
       setMain('<h1 class="page">今日複習</h1>' + steps(q.length, at) + '<section class="lcard s-' + sec + '" aria-live="polite"><div><span class="band">' + ic(sec) + esc(t.c.n) + '</span>' + (chg ? ' <span class="chip warn">內容已修正</span>' : '') + '</div><h2>' + esc(t.it.name) + '</h2><div class="rmeta"><span class="code">' + esc(t.it.codes[0]) + '</span>' + routeChip(t.it) + '</div>' +
-        (open ? '<div class="a">' + t.x.parts.map(function (p) { return (t.x.parts.length > 1 || p.whole ? '<div class="cksrc">' + esc(p.label) + '</div>' : '') + '<div class="ckbody">' + codeTx(p.text, p.f) + '</div>'; }).join('') + '<p class="small"><a href="#/item/' + encodeURIComponent(t.it.id) + '/' + f + '">看整欄原文</a>' + (fuText(t.it, f) ? ' <span class="muted">' + esc(fuText(t.it, f)) + '</span>' : '') + '</p></div><div class="acts"><button type="button" class="btn" id="lNo">忘了</button><button type="button" class="btn primary" id="lOk">記得</button></div>'
+        (open ? '<div class="a">' + t.x.parts.map(function (p) { return (t.x.parts.length > 1 || p.whole ? '<div class="cksrc">' + esc(p.label) + '</div>' : '') + '<div class="ckbody">' + codeTx(p.text, p.f, t.it.id) + '</div>'; }).join('') + '<p class="small"><a href="#/item/' + encodeURIComponent(t.it.id) + '/' + f + '">看整欄原文</a>' + (fuText(t.it, f) ? ' <span class="muted">' + esc(fuText(t.it, f)) + '</span>' : '') + '</p></div><div class="acts"><button type="button" class="btn" id="lNo">忘了</button><button type="button" class="btn primary" id="lOk">記得</button></div>'
           : '<p class="q">先在心裡說出這一段的重點，再看原文。</p><div class="acts"><button type="button" class="btn primary" id="lShow">看原文</button></div>') + '</section>', '今日複習');
       var a = $('#lShow'); if (a) { a.onclick = function () { show(true); }; a.focus({ preventScroll: true }); }
       if (open) { $('#lOk').onclick = function () { next(true); }; $('#lNo').onclick = function () { next(false); }; $('#lOk').focus({ preventScroll: true }); }
@@ -130,15 +131,18 @@ window.DIM.learn = window.DIM.learn || function (X) {
     var st = {}; Object.keys(o.c).forEach(function (k) { var c = k.split('|')[0]; st[c] = Math.max(st[c] || 0, o.c[k].i >= 3 ? 2 : 1); });
     setMain('<h1 class="page">學習路徑｜' + esc(name) + '</h1><p class="muted">每群先取各成分一個規格出卡，每次最多加入 5 張。進度＝已記得 3 次以上的成分數。範圍取自〈科別與場域〉，不是本科用藥清單。</p><p><a href="#/learn">回複習首頁</a></p><ul class="path">' + order.map(function (k) {
       var r = cmpReps(g[k]), done = r.filter(function (it) { return it.codes.some(function (c) { return st[c] === 2; }); }).length, had = r.filter(function (it) { return it.codes.some(function (c) { return st[c]; }); }).length;
-      return '<li><div><b>' + k + '</b> ' + esc(ATC3[k] || ATC2[k.slice(0, 3)] || '') + '</div><span class="muted small">記得 ' + done + '／' + r.length + ' 個成分' + (had > done ? '，練習中 ' + (had - done) : '') + '</span><span class="bar" style="--w:' + Math.round(100 * done / r.length) + ';--lay:var(--s-dose)"><i></i></span>' + (had < r.length ? '<button type="button" class="btn small" data-lg="' + k + '">' + (had ? '再加 ' : '加入 ') + Math.min(5, r.length - had) + ' 個成分</button>' : '<span class="chip ok">已全部加入</span>') + '</li>';
+      return '<li><div><b>' + esc(ATC3[k] || ATC2[k.slice(0, 3)] || '其他') + '</b> <span class="gcode">' + k + '</span></div><span class="muted small">記得 ' + done + '／' + r.length + ' 個成分' + (had > done ? '，練習中 ' + (had - done) : '') + '</span><span class="bar" style="--w:' + Math.round(100 * done / r.length) + ';--lay:var(--s-dose)"><i></i></span>' + (had < r.length ? '<button type="button" class="btn small" data-lg="' + k + '">' + (had ? '再加 ' : '加入 ') + Math.min(5, r.length - had) + ' 個成分</button>' : '<span class="chip ok">已全部加入</span>') + '</li>';
     }).join('') + '</ul>', '學習路徑');
-    $$('[data-lg]').forEach(function (b) { b.onclick = function () {
-      b.disabled = true; var x = lGet(), has1 = {}; Object.keys(x.c).forEach(function (k) { has1[k.split('|')[0]] = 1; });
-      var r = cmpReps(g[b.dataset.lg]).filter(function (it) { return !it.codes.some(function (c) { return has1[c]; }); }).slice(0, 5), ks = ROLE_K[S.role] || ROLE_K[''];
-      needItems(r.map(function (it) { return it.id; })).then(function () { var n = 0; r.forEach(function (it) { for (var i = 0; i < ks.length; i++) if (lAdd(it.codes[0], ks[i], true)) { n++; return; } }); toast(n ? '已加入 ' + n + ' 張卡片' : '這些品項還沒有可複習的段落'); path(name); }).catch(function (e) { b.disabled = false; toast(errText(e)); });
-    }; });
+    $$('[data-lg]').forEach(function (b) { b.onclick = function () { b.disabled = true; addGroup(g[b.dataset.lg], function () { path(name); }); }; });
+  }
+  /* 一群每次最多加入 5 個成分，各取一個規格 */
+  function addGroup(list, done) {
+    var x = lGet(), has1 = {}; Object.keys(x.c).forEach(function (k) { has1[k.split('|')[0]] = 1; });
+    var r = cmpReps(list).filter(function (it) { return !it.codes.some(function (c) { return has1[c]; }); }).slice(0, 5), ks = ROLE_K[S.role] || ROLE_K[''];
+    if (!r.length) { toast('這一類都已加入複習'); return done(); }
+    needItems(r.map(function (it) { return it.id; })).then(function () { var n = 0; r.forEach(function (it) { for (var i = 0; i < ks.length; i++) if (lAdd(it.codes[0], ks[i], true)) { n++; return; } }); toast(n ? '已加入 ' + n + ' 張卡片' : '這些品項還沒有可複習的段落'); drawBottom(); done(); }).catch(function (e) { toast(errText(e)); done(); });
   }
 
   window.DIM.learn._x = X;
-  return (window.DIM.learn._e = { view: viewLearn, sched: sched });
+  return (window.DIM.learn._e = { addGroup: addGroup, view: viewLearn, sched: sched });
 };
